@@ -1,0 +1,45 @@
+# Node.js
+node_modules/
+.pnpm-store/
+dist/
+.vite/
+
+# Rust / Tauri
+target/
+src-tauri/target/
+*.rs.bk
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local application data
+.kosha/
+data/
+artifacts/
+
+# Operating system / IDE
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Logs
+*.log

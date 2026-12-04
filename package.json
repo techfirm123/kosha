@@ -1,0 +1,19 @@
+{
+  "name": "kosha",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@11.28.9",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @kosha/desktop tauri dev",
+    "dev:web": "pnpm --filter @kosha/desktop dev",
+    "build": "pnpm --filter @kosha/desktop build",
+    "desktop:build": "pnpm --filter @kosha/desktop tauri build",
+    "core:dev": "uv run --directory services/core uvicorn kosha_core.main:app --reload --host 127.0.0.1 --port 8765",
+    "core:test": "uv run --directory services/core pytest",
+    "core:check": "uv run --directory services/core ruff check src tests",
+    "check": "pnpm build && pnpm core:check && pnpm core:test"
+  }
+}
