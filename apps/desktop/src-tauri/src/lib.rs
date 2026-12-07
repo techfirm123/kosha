@@ -33,12 +33,13 @@ fn set_theme(
 pub fn run() {
     let app = tauri::Builder::default()
         .setup(|app| {
-            // Initialize or restore the personal instance first.
+            // Resolve the operating-system-managed local data location.
             let data_dir = app
                 .path()
                 .app_local_data_dir()
                 .map_err(std::io::Error::other)?;
 
+            // Initialize or restore the personal instance first.
             let instance =
                 instance::InstanceContext::initialize(data_dir).map_err(std::io::Error::other)?;
 
