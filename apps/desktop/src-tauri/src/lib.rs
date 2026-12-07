@@ -18,13 +18,13 @@ fn instance_info(state: tauri::State<'_, instance::InstanceContext>) -> instance
 fn get_configuration(
     state: tauri::State<'_, configuration::ConfigurationState>,
 ) -> Result<configuration::AppConfiguration, String> {
-    state.get_configuration()
+    state.get()
 }
 
 #[tauri::command]
 fn set_theme(
-    state: tauri::State<'_, configuration::ConfigurationState>,
     theme: configuration::ThemePreference,
+    state: tauri::State<'_, configuration::ConfigurationState>,
 ) -> Result<configuration::AppConfiguration, String> {
     state.set_theme(theme)
 }
@@ -39,9 +39,9 @@ pub fn run() {
                 .app_local_data_dir()
                 .map_err(std::io::Error::other)?;
 
-            // Initialize or restore the personal instance.
-            let instance = instance::InstanceContext::initialize(data_dir.clone())
-                .map_err(std::io::Error::other)?;
+            // Initialize or restore the personal instance first.
+            let instance =
+                instance::InstanceContext::initialize(data_dir).map_err(std::io::Error::other)?;
 
             let info = instance.info();
 
@@ -50,24 +50,22 @@ pub fn run() {
                 info.instance_id
             );
 
-            eprintln!(
-                "[Kosha] Instance created with version {}",
-                info.created_with_version
-            );
-
             app.manage(instance);
 
-            // Load the installation's private configuration.
-            // The instance initializer already creates the config directory.
-            let configuration =
-                configuration::ConfigurationState::initialize(data_dir.join("config"))
-                    .map_err(std::io::Error::other)?;
+            // Load personal configuration before starting Kosha Core.
+            let config_dir = app
+                .state::<instance::InstanceContext>()
+                .data_dir()
+                .join("config");
+
+            let configuration = configuration::ConfigurationState::initialize(config_dir)
+                .map_err(std::io::Error::other)?;
 
             app.manage(configuration);
 
             eprintln!("[Kosha] Personal configuration loaded.");
 
-            // Start the already-validated Kosha Core supervisor.
+            // Start the managed intelligence engine.
             let backend = backend::BackendState::new();
 
             app.manage(backend.clone());

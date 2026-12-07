@@ -1,291 +1,323 @@
+//! Persistent, versioned personal application configuration.
+
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
-    sync::RwLock,
+    sync::Mutex,
 };
-use uuid::Uuid;
+use tempfile::NamedTempFile;
 
-const SETTINGS_FILE: &str = "settings.json";
-const SETTINGS_SCHEMA_VERSION: u32 = 1;
+const CONFIGURATION_FILE: &str = "settings.json";
+const CONFIGURATION_SCHEMA_VERSION: u32 = 1;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ThemePreference {
-    Dark,
-    Light,
-    System,
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct AppConfiguration {
+    pub schema_version: u32,
+    pub appearance: AppearanceConfiguration,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AppearanceConfiguration {
+pub(super) struct AppearanceConfiguration {
     pub theme: ThemePreference,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AppConfiguration {
-    pub schema_version: u32,
-    pub appearance: AppearanceConfiguration,
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum ThemePreference {
+    System,
+    Dark,
+    Light,
 }
 
 impl Default for AppConfiguration {
     fn default() -> Self {
         Self {
-            schema_version: SETTINGS_SCHEMA_VERSION,
-            appearance: AppearanceConfiguration {
-                theme: ThemePreference::Dark,
-            },
+            schema_version: CONFIGURATION_SCHEMA_VERSION,
+            appearance: AppearanceConfiguration::default(),
         }
     }
 }
 
-pub struct ConfigurationState {
-    settings_path: PathBuf,
-    current: RwLock<AppConfiguration>,
+impl Default for AppearanceConfiguration {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreference::Dark,
+        }
+    }
 }
 
+impl AppConfiguration {
+    fn validate(&self) -> Result<(), String> {
+        if self.schema_version != CONFIGURATION_SCHEMA_VERSION {
+            return Err(format!(
+                "Unsupported Kosha configuration schema version: {}",
+                self.schema_version
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+/// Owns the configuration file and its current in-memory representation.
+struct ConfigurationStore {
+    config_dir: PathBuf,
+    configuration: AppConfiguration,
+}
+
+/// Thread-safe application state registered with Tauri.
+pub(super) struct ConfigurationState(Mutex<ConfigurationStore>);
+
 impl ConfigurationState {
-    /// Load the existing personal configuration or create defaults.
-    ///
-    /// The settings file is kept inside the installation's config directory.
+    /// Load the existing configuration or safely create its defaults.
     pub fn initialize(config_dir: PathBuf) -> Result<Self, String> {
+        let store = ConfigurationStore::load_or_create(config_dir)?;
+
+        Ok(Self(Mutex::new(store)))
+    }
+
+    /// Return the current personal configuration.
+    pub fn get(&self) -> Result<AppConfiguration, String> {
+        let store = self
+            .0
+            .lock()
+            .map_err(|_| "Kosha configuration lock is unavailable.".to_string())?;
+
+        Ok(store.configuration())
+    }
+
+    /// Persist a theme change before updating the in-memory configuration.
+    pub fn set_theme(&self, theme: ThemePreference) -> Result<AppConfiguration, String> {
+        let mut store = self
+            .0
+            .lock()
+            .map_err(|_| "Kosha configuration lock is unavailable.".to_string())?;
+
+        store.set_theme(theme)
+    }
+}
+
+impl ConfigurationStore {
+    fn load_or_create(config_dir: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&config_dir)
             .map_err(|error| format!("Cannot create Kosha configuration directory: {error}"))?;
 
+        validate_config_directory(&config_dir)?;
         secure_directory(&config_dir)?;
 
-        let settings_path = config_dir.join(SETTINGS_FILE);
+        let configuration_path = config_dir.join(CONFIGURATION_FILE);
 
-        let configuration = match fs::symlink_metadata(&settings_path) {
-            Ok(_) => load_configuration(&settings_path)?,
+        match fs::symlink_metadata(&configuration_path) {
+            Ok(metadata) => {
+                validate_configuration_file_type(&metadata)?;
+            }
 
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let defaults = AppConfiguration::default();
-
-                match publish_if_missing(&settings_path, &defaults)? {
-                    true => defaults,
-                    false => load_configuration(&settings_path)?,
-                }
+                Self::create_default_if_missing(&config_dir, &configuration_path)?;
             }
 
             Err(error) => {
                 return Err(format!("Cannot inspect Kosha configuration file: {error}"));
             }
-        };
+        }
+
+        let configuration = Self::read_configuration(&configuration_path)?;
 
         Ok(Self {
-            settings_path,
-            current: RwLock::new(configuration),
+            config_dir,
+            configuration,
         })
     }
 
-    /// Return the currently loaded configuration.
-    pub fn get_configuration(&self) -> Result<AppConfiguration, String> {
-        let configuration = self
-            .current
-            .read()
-            .map_err(|_| "Kosha configuration state is unavailable.".to_string())?;
-
-        Ok(configuration.clone())
+    fn configuration(&self) -> AppConfiguration {
+        self.configuration.clone()
     }
 
-    /// Persist the selected theme before changing in-memory state.
-    pub fn set_theme(&self, theme: ThemePreference) -> Result<AppConfiguration, String> {
-        let mut current = self
-            .current
-            .write()
-            .map_err(|_| "Kosha configuration state is unavailable.".to_string())?;
+    fn set_theme(&mut self, theme: ThemePreference) -> Result<AppConfiguration, String> {
+        let mut updated = self.configuration.clone();
 
-        let updated = AppConfiguration {
-            schema_version: SETTINGS_SCHEMA_VERSION,
-            appearance: AppearanceConfiguration { theme },
-        };
+        updated.appearance.theme = theme;
+        updated.validate()?;
 
-        persist_replacement(&self.settings_path, &updated)?;
+        // Persist first. Only update memory after persistence succeeds.
+        self.persist(&updated)?;
 
-        *current = updated.clone();
+        self.configuration = updated.clone();
 
         Ok(updated)
     }
+
+    fn create_default_if_missing(
+        config_dir: &Path,
+        configuration_path: &Path,
+    ) -> Result<(), String> {
+        let configuration = AppConfiguration::default();
+
+        let serialized = serde_json::to_vec_pretty(&configuration)
+            .map_err(|error| format!("Cannot serialize default Kosha configuration: {error}"))?;
+
+        let mut temporary = NamedTempFile::new_in(config_dir)
+            .map_err(|error| format!("Cannot create temporary configuration file: {error}"))?;
+
+        temporary
+            .write_all(&serialized)
+            .map_err(|error| format!("Cannot write default Kosha configuration: {error}"))?;
+
+        temporary
+            .as_file()
+            .sync_all()
+            .map_err(|error| format!("Cannot sync default Kosha configuration: {error}"))?;
+
+        secure_file(temporary.path())?;
+
+        // Publish without replacing another process's configuration.
+        // The temporary file and destination are on the same filesystem.
+        match fs::hard_link(temporary.path(), configuration_path) {
+            Ok(()) => {
+                sync_directory(config_dir)?;
+                Ok(())
+            }
+
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Another application launch created it first.
+                Ok(())
+            }
+
+            Err(error) => Err(format!("Cannot initialize Kosha configuration: {error}")),
+        }
+    }
+
+    fn read_configuration(path: &Path) -> Result<AppConfiguration, String> {
+        let metadata = fs::symlink_metadata(path)
+            .map_err(|error| format!("Cannot inspect Kosha configuration file: {error}"))?;
+
+        validate_configuration_file_type(&metadata)?;
+
+        let contents =
+            fs::read(path).map_err(|error| format!("Cannot read Kosha configuration: {error}"))?;
+
+        let configuration: AppConfiguration = serde_json::from_slice(&contents)
+            .map_err(|error| format!("Kosha configuration is invalid: {error}"))?;
+
+        configuration.validate()?;
+        secure_file(path)?;
+
+        Ok(configuration)
+    }
+
+    fn persist(&self, configuration: &AppConfiguration) -> Result<(), String> {
+        configuration.validate()?;
+
+        let path = self.config_dir.join(CONFIGURATION_FILE);
+
+        let metadata = fs::symlink_metadata(&path)
+            .map_err(|error| format!("Cannot inspect Kosha configuration file: {error}"))?;
+
+        validate_configuration_file_type(&metadata)?;
+
+        let serialized = serde_json::to_vec_pretty(configuration)
+            .map_err(|error| format!("Cannot serialize Kosha configuration: {error}"))?;
+
+        let mut temporary = NamedTempFile::new_in(&self.config_dir)
+            .map_err(|error| format!("Cannot create temporary configuration file: {error}"))?;
+
+        temporary
+            .write_all(&serialized)
+            .map_err(|error| format!("Cannot write Kosha configuration: {error}"))?;
+
+        temporary
+            .as_file()
+            .sync_all()
+            .map_err(|error| format!("Cannot sync Kosha configuration: {error}"))?;
+
+        secure_file(temporary.path())?;
+
+        // Atomically replace the existing configuration file.
+        // The old file remains intact if writing or syncing the temporary
+        // file fails.
+        temporary.persist(&path).map_err(|error| {
+            format!(
+                "Cannot atomically save Kosha configuration: {}",
+                error.error
+            )
+        })?;
+
+        sync_directory(&self.config_dir)?;
+
+        Ok(())
+    }
 }
 
-fn load_configuration(path: &Path) -> Result<AppConfiguration, String> {
+fn validate_config_directory(path: &Path) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path)
-        .map_err(|error| format!("Cannot inspect Kosha settings file: {error}"))?;
+        .map_err(|error| format!("Cannot inspect Kosha configuration directory: {error}"))?;
 
-    if metadata.file_type().is_symlink() {
-        return Err("Kosha settings file must not be a symbolic link.".to_string());
-    }
-
-    if !metadata.is_file() {
-        return Err("Kosha settings path is not a regular file.".to_string());
-    }
-
-    secure_file(path)?;
-
-    let contents =
-        fs::read(path).map_err(|error| format!("Cannot read Kosha settings file: {error}"))?;
-
-    let configuration: AppConfiguration = serde_json::from_slice(&contents)
-        .map_err(|error| format!("Kosha settings file is invalid: {error}"))?;
-
-    validate_configuration(&configuration)?;
-
-    Ok(configuration)
-}
-
-fn validate_configuration(configuration: &AppConfiguration) -> Result<(), String> {
-    if configuration.schema_version != SETTINGS_SCHEMA_VERSION {
-        return Err(format!(
-            "Unsupported Kosha settings schema version: {}",
-            configuration.schema_version
-        ));
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("Kosha configuration path must be a regular directory.".to_string());
     }
 
     Ok(())
 }
 
-/// Create the default settings file without replacing a file created by
-/// another application launch.
-fn publish_if_missing(path: &Path, configuration: &AppConfiguration) -> Result<bool, String> {
-    let contents = serde_json::to_vec_pretty(configuration)
-        .map_err(|error| format!("Cannot serialize Kosha settings: {error}"))?;
-
-    let temporary_path = write_temporary_file(path, &contents)?;
-
-    let publish_result = fs::hard_link(&temporary_path, path);
-
-    let _ = fs::remove_file(&temporary_path);
-
-    match publish_result {
-        Ok(()) => {
-            sync_parent_directory(path)?;
-            Ok(true)
-        }
-
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-
-        Err(error) => Err(format!("Cannot publish default Kosha settings: {error}")),
+fn validate_configuration_file_type(metadata: &fs::Metadata) -> Result<(), String> {
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("Kosha configuration path must refer to a regular file.".to_string());
     }
-}
-
-/// Atomically replace the settings file on the same filesystem.
-///
-/// The temporary file is fully written and synced before it becomes the
-/// active settings file.
-fn persist_replacement(path: &Path, configuration: &AppConfiguration) -> Result<(), String> {
-    validate_configuration(configuration)?;
-
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            return Err("Kosha settings file must not be a symbolic link.".to_string());
-        }
-
-        Ok(metadata) if !metadata.is_file() => {
-            return Err("Kosha settings path is not a regular file.".to_string());
-        }
-
-        Ok(_) => {}
-
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err("Kosha settings file is missing.".to_string());
-        }
-
-        Err(error) => {
-            return Err(format!("Cannot inspect Kosha settings file: {error}"));
-        }
-    }
-
-    let contents = serde_json::to_vec_pretty(configuration)
-        .map_err(|error| format!("Cannot serialize Kosha settings: {error}"))?;
-
-    let temporary_path = write_temporary_file(path, &contents)?;
-
-    if let Err(error) = fs::rename(&temporary_path, path) {
-        let _ = fs::remove_file(&temporary_path);
-
-        return Err(format!("Cannot persist Kosha settings: {error}"));
-    }
-
-    secure_file(path)?;
-    sync_parent_directory(path)?;
 
     Ok(())
 }
 
-fn write_temporary_file(path: &Path, contents: &[u8]) -> Result<PathBuf, String> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| "Kosha settings path has no parent directory.".to_string())?;
-
-    let temporary_path = parent.join(format!(".settings-{}.tmp", Uuid::new_v4()));
-
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-
+fn secure_directory(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+            .map_err(|error| format!("Cannot secure Kosha configuration directory: {error}"))?;
     }
 
-    let write_result = (|| -> std::io::Result<()> {
-        let mut file = options.open(&temporary_path)?;
-        file.write_all(contents)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(error) = write_result {
-        let _ = fs::remove_file(&temporary_path);
-
-        return Err(format!("Cannot write temporary Kosha settings: {error}"));
+    #[cfg(not(unix))]
+    {
+        let _ = path;
     }
-
-    Ok(temporary_path)
-}
-
-fn sync_parent_directory(path: &Path) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| "Kosha settings path has no parent directory.".to_string())?;
-
-    let directory = fs::File::open(parent)
-        .map_err(|error| format!("Cannot open Kosha config directory: {error}"))?;
-
-    directory
-        .sync_all()
-        .map_err(|error| format!("Cannot sync Kosha config directory: {error}"))?;
 
     Ok(())
 }
 
-#[cfg(unix)]
-fn secure_directory(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-        .map_err(|error| format!("Cannot secure Kosha configuration directory: {error}"))
-}
-
-#[cfg(not(unix))]
-fn secure_directory(_path: &Path) -> Result<(), String> {
-    Ok(())
-}
-
-#[cfg(unix)]
 fn secure_file(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
 
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .map_err(|error| format!("Cannot secure Kosha settings file: {error}"))
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("Cannot secure Kosha configuration file: {error}"))?;
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+
+    Ok(())
 }
 
-#[cfg(not(unix))]
-fn secure_file(_path: &Path) -> Result<(), String> {
+fn sync_directory(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        File::open(path)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| format!("Cannot sync Kosha configuration directory: {error}"))?;
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+
     Ok(())
 }
 
@@ -293,48 +325,87 @@ fn secure_file(_path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::fs;
+    use tempfile::tempdir;
 
     #[test]
     fn creates_default_configuration() {
-        let temporary = tempfile::tempdir().unwrap();
+        let temporary = tempdir().unwrap();
+        let config_dir = temporary.path().join("config");
+
+        let store = ConfigurationStore::load_or_create(config_dir.clone()).unwrap();
+
+        assert_eq!(
+            store.configuration().appearance.theme,
+            ThemePreference::Dark
+        );
+
+        assert_eq!(
+            store.configuration().schema_version,
+            CONFIGURATION_SCHEMA_VERSION
+        );
+
+        assert!(config_dir.join(CONFIGURATION_FILE).is_file());
+    }
+
+    #[test]
+    fn restores_configuration_after_restart() {
+        let temporary = tempdir().unwrap();
+        let config_dir = temporary.path().join("config");
+
+        let first = ConfigurationStore::load_or_create(config_dir.clone()).unwrap();
+        let original = first.configuration();
+
+        let second = ConfigurationStore::load_or_create(config_dir).unwrap();
+
+        assert_eq!(second.configuration(), original);
+    }
+
+    #[test]
+    fn persists_theme_updates() {
+        let temporary = tempdir().unwrap();
         let config_dir = temporary.path().join("config");
 
         let state = ConfigurationState::initialize(config_dir.clone()).unwrap();
 
-        assert_eq!(
-            state.get_configuration().unwrap(),
-            AppConfiguration::default()
-        );
+        state.set_theme(ThemePreference::Light).unwrap();
 
-        assert!(config_dir.join(SETTINGS_FILE).is_file());
-    }
-
-    #[test]
-    fn persists_theme_across_initialization() {
-        let temporary = tempfile::tempdir().unwrap();
-        let config_dir = temporary.path().join("config");
-
-        let first = ConfigurationState::initialize(config_dir.clone()).unwrap();
-
-        first.set_theme(ThemePreference::Light).unwrap();
-
-        let second = ConfigurationState::initialize(config_dir).unwrap();
+        let restored = ConfigurationState::initialize(config_dir).unwrap();
 
         assert_eq!(
-            second.get_configuration().unwrap().appearance.theme,
+            restored.get().unwrap().appearance.theme,
             ThemePreference::Light
         );
     }
 
     #[test]
-    fn rejects_unsupported_schema_version() {
-        let temporary = tempfile::tempdir().unwrap();
+    fn does_not_overwrite_corrupted_configuration() {
+        let temporary = tempdir().unwrap();
         let config_dir = temporary.path().join("config");
 
         fs::create_dir_all(&config_dir).unwrap();
 
+        let path = config_dir.join(CONFIGURATION_FILE);
+        let invalid_contents = b"{ invalid json";
+
+        fs::write(&path, invalid_contents).unwrap();
+
+        let result = ConfigurationStore::load_or_create(config_dir);
+
+        assert!(result.is_err());
+        assert_eq!(fs::read(path).unwrap(), invalid_contents);
+    }
+
+    #[test]
+    fn rejects_unsupported_schema_version() {
+        let temporary = tempdir().unwrap();
+        let config_dir = temporary.path().join("config");
+
+        fs::create_dir_all(&config_dir).unwrap();
+
+        let path = config_dir.join(CONFIGURATION_FILE);
+
         fs::write(
-            config_dir.join(SETTINGS_FILE),
+            &path,
             r#"{
                 "schemaVersion": 99,
                 "appearance": {
@@ -344,18 +415,22 @@ mod tests {
         )
         .unwrap();
 
-        assert!(ConfigurationState::initialize(config_dir).is_err());
+        let result = ConfigurationStore::load_or_create(config_dir);
+
+        assert!(result.is_err());
     }
 
     #[test]
-    fn rejects_unknown_fields() {
-        let temporary = tempfile::tempdir().unwrap();
+    fn rejects_unknown_configuration_fields() {
+        let temporary = tempdir().unwrap();
         let config_dir = temporary.path().join("config");
 
         fs::create_dir_all(&config_dir).unwrap();
 
+        let path = config_dir.join(CONFIGURATION_FILE);
+
         fs::write(
-            config_dir.join(SETTINGS_FILE),
+            &path,
             r#"{
                 "schemaVersion": 1,
                 "unexpected": true,
@@ -366,43 +441,87 @@ mod tests {
         )
         .unwrap();
 
-        assert!(ConfigurationState::initialize(config_dir).is_err());
+        let result = ConfigurationStore::load_or_create(config_dir);
+
+        assert!(result.is_err());
     }
 
     #[test]
-    fn rejects_invalid_theme_value() {
-        let temporary = tempfile::tempdir().unwrap();
+    fn rejects_unknown_theme_values() {
+        let temporary = tempdir().unwrap();
         let config_dir = temporary.path().join("config");
 
         fs::create_dir_all(&config_dir).unwrap();
 
+        let path = config_dir.join(CONFIGURATION_FILE);
+
         fs::write(
-            config_dir.join(SETTINGS_FILE),
+            &path,
             r#"{
                 "schemaVersion": 1,
                 "appearance": {
-                    "theme": "automatic"
+                    "theme": "ultraviolet"
                 }
             }"#,
         )
         .unwrap();
 
-        assert!(ConfigurationState::initialize(config_dir).is_err());
+        let result = ConfigurationStore::load_or_create(config_dir);
+
+        assert!(result.is_err());
     }
 
     #[cfg(unix)]
     #[test]
-    fn secures_configuration_directory_and_file_permissions() {
-        use std::os::unix::fs::PermissionsExt;
+    fn rejects_symbolic_link_configuration_file() {
+        use std::os::unix::fs::symlink;
 
-        let temporary = tempfile::tempdir().unwrap();
+        let temporary = tempdir().unwrap();
         let config_dir = temporary.path().join("config");
 
-        ConfigurationState::initialize(config_dir.clone()).unwrap();
+        fs::create_dir_all(&config_dir).unwrap();
+
+        let external_file = temporary.path().join("external.json");
+        fs::write(&external_file, "{}").unwrap();
+
+        symlink(&external_file, config_dir.join(CONFIGURATION_FILE)).unwrap();
+
+        let result = ConfigurationStore::load_or_create(config_dir);
+
+        assert!(result.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symbolic_link_configuration_directory() {
+        use std::os::unix::fs::symlink;
+
+        let temporary = tempdir().unwrap();
+
+        let external_dir = temporary.path().join("external");
+        fs::create_dir_all(&external_dir).unwrap();
+
+        let config_dir = temporary.path().join("config");
+        symlink(&external_dir, &config_dir).unwrap();
+
+        let result = ConfigurationStore::load_or_create(config_dir);
+
+        assert!(result.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restricts_configuration_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temporary = tempdir().unwrap();
+        let config_dir = temporary.path().join("config");
+
+        ConfigurationStore::load_or_create(config_dir.clone()).unwrap();
 
         let directory_mode = fs::metadata(&config_dir).unwrap().permissions().mode() & 0o777;
 
-        let file_mode = fs::metadata(config_dir.join(SETTINGS_FILE))
+        let file_mode = fs::metadata(config_dir.join(CONFIGURATION_FILE))
             .unwrap()
             .permissions()
             .mode()
@@ -410,26 +529,5 @@ mod tests {
 
         assert_eq!(directory_mode, 0o700);
         assert_eq!(file_mode, 0o600);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn rejects_symbolic_link_settings_file() {
-        use std::os::unix::fs::symlink;
-
-        let temporary = tempfile::tempdir().unwrap();
-        let config_dir = temporary.path().join("config");
-        fs::create_dir_all(&config_dir).unwrap();
-
-        let target = temporary.path().join("outside.json");
-        fs::write(
-            &target,
-            serde_json::to_vec(&AppConfiguration::default()).unwrap(),
-        )
-        .unwrap();
-
-        symlink(&target, config_dir.join(SETTINGS_FILE)).unwrap();
-
-        assert!(ConfigurationState::initialize(config_dir).is_err());
     }
 }
