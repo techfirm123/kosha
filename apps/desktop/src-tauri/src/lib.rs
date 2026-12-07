@@ -1,4 +1,5 @@
 mod backend;
+mod configuration;
 mod instance;
 
 use tauri::{Manager, RunEvent};
@@ -13,17 +14,31 @@ fn instance_info(state: tauri::State<'_, instance::InstanceContext>) -> instance
     state.info()
 }
 
+#[tauri::command]
+fn get_configuration(
+    state: tauri::State<'_, configuration::ConfigurationState>,
+) -> Result<configuration::AppConfiguration, String> {
+    state.get()
+}
+
+#[tauri::command]
+fn set_theme(
+    theme: configuration::ThemePreference,
+    state: tauri::State<'_, configuration::ConfigurationState>,
+) -> Result<configuration::AppConfiguration, String> {
+    state.set_theme(theme)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .setup(|app| {
-            // Resolve the operating-system-managed local data location.
+            // Initialize or restore the personal instance first.
             let data_dir = app
                 .path()
                 .app_local_data_dir()
                 .map_err(std::io::Error::other)?;
 
-            // Initialize or restore the personal instance.
             let instance =
                 instance::InstanceContext::initialize(data_dir).map_err(std::io::Error::other)?;
 
@@ -34,14 +49,22 @@ pub fn run() {
                 info.instance_id
             );
 
-            eprintln!(
-                "[Kosha] Instance created with version {}",
-                info.created_with_version
-            );
-
             app.manage(instance);
 
-            // Start the already-validated Kosha Core supervisor.
+            // Load personal configuration before starting Kosha Core.
+            let config_dir = app
+                .state::<instance::InstanceContext>()
+                .data_dir()
+                .join("config");
+
+            let configuration = configuration::ConfigurationState::initialize(config_dir)
+                .map_err(std::io::Error::other)?;
+
+            app.manage(configuration);
+
+            eprintln!("[Kosha] Personal configuration loaded.");
+
+            // Start the managed intelligence engine.
             let backend = backend::BackendState::new();
 
             app.manage(backend.clone());
@@ -50,7 +73,12 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![core_status, instance_info])
+        .invoke_handler(tauri::generate_handler![
+            core_status,
+            instance_info,
+            get_configuration,
+            set_theme
+        ])
         .build(tauri::generate_context!())
         .expect("Failed to initialize Kosha");
 
