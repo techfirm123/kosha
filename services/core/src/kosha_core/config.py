@@ -8,9 +8,9 @@ from dataclasses import dataclass
 class Settings:
     """Immutable application configuration."""
 
-    app_name: str
-    environment: str
-    api_prefix: str
+    app_name: str = "Kosha Core"
+    environment: str = "development"
+    session_token: str | None = None
 
     @classmethod
     def from_environment(cls) -> Settings:
@@ -18,8 +18,5 @@ class Settings:
         return cls(
             app_name=os.getenv("KOSHA_APP_NAME", "Kosha Core"),
             environment=os.getenv("KOSHA_ENVIRONMENT", "development"),
-            api_prefix="/api/v1",
+            session_token=os.getenv("KOSHA_SESSION_TOKEN"),
         )
-
-
-settings = Settings.from_environment()
