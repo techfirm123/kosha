@@ -2,7 +2,7 @@ use serde::Serialize;
 use std::{
     io::{BufRead, BufReader, Write},
     net::{SocketAddr, TcpListener, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
@@ -20,6 +20,7 @@ const HEALTH_CHECK_INTERVAL: Duration = Duration::from_millis(150);
 pub struct BackendState {
     runtime: Arc<Mutex<BackendRuntime>>,
     shutdown_requested: Arc<AtomicBool>,
+    database_path: Arc<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,10 +46,11 @@ pub struct CoreStatus {
 }
 
 impl BackendState {
-    pub fn new() -> Self {
+    pub fn new(database_path: PathBuf) -> Self {
         Self {
             runtime: Arc::new(Mutex::new(BackendRuntime::starting())),
             shutdown_requested: Arc::new(AtomicBool::new(false)),
+            database_path: Arc::new(database_path),
         }
     }
 
@@ -58,7 +60,8 @@ impl BackendState {
         thread::Builder::new()
             .name("kosha-core-supervisor".to_string())
             .spawn(move || {
-                let result = BackendRuntime::start(&state.shutdown_requested);
+                let result =
+                    BackendRuntime::start(&state.shutdown_requested, state.database_path.as_path());
 
                 let Ok(mut current) = state.runtime.lock() else {
                     return;
@@ -129,15 +132,15 @@ impl BackendRuntime {
         }
     }
 
-    fn start(shutdown_requested: &AtomicBool) -> Result<Self, String> {
+    fn start(shutdown_requested: &AtomicBool, database_path: &Path) -> Result<Self, String> {
         #[cfg(debug_assertions)]
         {
-            Self::start_development(shutdown_requested)
+            Self::start_development(shutdown_requested, database_path)
         }
 
         #[cfg(not(debug_assertions))]
         {
-            let _ = shutdown_requested;
+            let _ = (shutdown_requested, database_path);
 
             Err("Packaged Kosha Core is not configured yet. \
                  Production sidecar packaging is a future milestone."
@@ -146,9 +149,16 @@ impl BackendRuntime {
     }
 
     #[cfg(debug_assertions)]
-    fn start_development(shutdown_requested: &AtomicBool) -> Result<Self, String> {
+    fn start_development(
+        shutdown_requested: &AtomicBool,
+        database_path: &Path,
+    ) -> Result<Self, String> {
         if shutdown_requested.load(Ordering::SeqCst) {
             return Err("Backend startup was cancelled.".to_string());
+        }
+
+        if !database_path.is_absolute() {
+            return Err("Kosha database path must be absolute.".to_string());
         }
 
         let service_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -200,6 +210,7 @@ impl BackendRuntime {
             .env("KOSHA_APP_NAME", "Kosha Core")
             .env("KOSHA_ENVIRONMENT", "desktop")
             .env("KOSHA_SESSION_TOKEN", &session_token)
+            .env("KOSHA_DATABASE_PATH", database_path.as_os_str())
             .env("PYTHONUNBUFFERED", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::inherit())

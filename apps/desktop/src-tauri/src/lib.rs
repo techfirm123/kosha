@@ -65,8 +65,15 @@ pub fn run() {
 
             eprintln!("[Kosha] Personal configuration loaded.");
 
-            // Start the managed intelligence engine.
-            let backend = backend::BackendState::new();
+            // Keep application data inside this installation's private directory.
+            let database_path = app
+                .state::<instance::InstanceContext>()
+                .data_dir()
+                .join("database")
+                .join("kosha.sqlite3");
+
+            // Start the managed intelligence engine with its private database path.
+            let backend = backend::BackendState::new(database_path);
 
             app.manage(backend.clone());
 
