@@ -99,3 +99,29 @@ def test_desktop_session_requires_configured_token(tmp_path: Path):
 
     assert response.status_code == 503
     assert response.json()["error"] == "session_not_configured"
+
+
+def test_readiness_returns_503_when_database_becomes_unavailable(
+    tmp_path: Path,
+):
+    database_path = tmp_path / "database" / "kosha.sqlite3"
+
+    with create_test_client(
+        environment="desktop",
+        session_token="kosha-test-secret",
+        database_path=database_path,
+    ) as client:
+        # Simulate the database becoming unavailable after successful startup.
+        database_path.unlink()
+
+        response = client.get(
+            "/health/ready",
+            headers={"x-kosha-session": "kosha-test-secret"},
+        )
+
+    assert response.status_code == 503
+    assert response.json()["status"] == "not_ready"
+    assert response.json()["service"] == "kosha-core"
+    assert response.json()["error"] == "database_unavailable"
+    assert "timestamp" in response.json()
+    assert str(database_path) not in response.text
