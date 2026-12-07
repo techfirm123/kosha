@@ -1,7 +1,10 @@
 """Kosha Core FastAPI application."""
 
+import asyncio
+import logging
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
@@ -9,12 +12,49 @@ from fastapi.responses import JSONResponse, Response
 from kosha_core import __version__
 from kosha_core.api.routes.health import router as health_router
 from kosha_core.config import Settings
+from kosha_core.persistence.database import Database
+
+logger = logging.getLogger("kosha_core")
 
 
 def create_app(config: Settings | None = None) -> FastAPI:
     """Create a Kosha Core application with explicit configuration."""
 
     current_settings = config or Settings.from_environment()
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        """Initialize the local database before the API becomes ready."""
+
+        database: Database | None = None
+
+        if current_settings.database_path is None:
+            if current_settings.environment == "desktop":
+                raise RuntimeError(
+                    "KOSHA_DATABASE_PATH must be configured in desktop mode."
+                )
+
+            logger.info(
+                "No database path configured; running without persistent "
+                "database storage."
+            )
+        else:
+            database = Database(current_settings.database_path)
+
+            # Database creation and schema migrations happen before Uvicorn
+            # reports the application as ready.
+            await asyncio.to_thread(database.initialize)
+
+            logger.info("Kosha database initialized.")
+
+        application.state.database = database
+
+        try:
+            yield
+        finally:
+            # Database connections are short-lived and owned by individual
+            # operations. There is no persistent connection to close here.
+            application.state.database = None
 
     application = FastAPI(
         title=current_settings.app_name,
@@ -31,6 +71,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
             if current_settings.environment == "development"
             else None
         ),
+        lifespan=lifespan,
     )
 
     @application.middleware("http")
