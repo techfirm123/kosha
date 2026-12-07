@@ -5,8 +5,8 @@ use std::{
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -58,8 +58,7 @@ impl BackendState {
         thread::Builder::new()
             .name("kosha-core-supervisor".to_string())
             .spawn(move || {
-                let result =
-                    BackendRuntime::start(&state.shutdown_requested);
+                let result = BackendRuntime::start(&state.shutdown_requested);
 
                 let Ok(mut current) = state.runtime.lock() else {
                     return;
@@ -71,8 +70,7 @@ impl BackendState {
                     }
 
                     current.phase = RuntimePhase::Unavailable;
-                    current.detail =
-                        Some("Backend startup was cancelled.".to_string());
+                    current.detail = Some("Backend startup was cancelled.".to_string());
 
                     return;
                 }
@@ -88,9 +86,7 @@ impl BackendState {
                 }
             })
             .map(|_| ())
-            .map_err(|error| {
-                format!("Cannot start backend supervisor: {error}")
-            })
+            .map_err(|error| format!("Cannot start backend supervisor: {error}"))
     }
 
     pub fn status(&self) -> CoreStatus {
@@ -98,16 +94,13 @@ impl BackendState {
             Ok(mut runtime) => runtime.status(),
             Err(_) => CoreStatus {
                 state: "unavailable".to_string(),
-                detail: Some(
-                    "Backend runtime state is unavailable.".to_string(),
-                ),
+                detail: Some("Backend runtime state is unavailable.".to_string()),
             },
         }
     }
 
     pub fn shutdown(&self) {
-        self.shutdown_requested
-            .store(true, Ordering::SeqCst);
+        self.shutdown_requested.store(true, Ordering::SeqCst);
 
         if let Ok(mut runtime) = self.runtime.lock() {
             runtime.shutdown();
@@ -136,9 +129,7 @@ impl BackendRuntime {
         }
     }
 
-    fn start(
-        shutdown_requested: &AtomicBool,
-    ) -> Result<Self, String> {
+    fn start(shutdown_requested: &AtomicBool) -> Result<Self, String> {
         #[cfg(debug_assertions)]
         {
             Self::start_development(shutdown_requested)
@@ -148,63 +139,41 @@ impl BackendRuntime {
         {
             let _ = shutdown_requested;
 
-            Err(
-                "Packaged Kosha Core is not configured yet. \
+            Err("Packaged Kosha Core is not configured yet. \
                  Production sidecar packaging is a future milestone."
-                    .to_string(),
-            )
+                .to_string())
         }
     }
 
     #[cfg(debug_assertions)]
-    fn start_development(
-        shutdown_requested: &AtomicBool,
-    ) -> Result<Self, String> {
+    fn start_development(shutdown_requested: &AtomicBool) -> Result<Self, String> {
         if shutdown_requested.load(Ordering::SeqCst) {
             return Err("Backend startup was cancelled.".to_string());
         }
 
-        let service_dir =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../../services/core")
-                .canonicalize()
-                .map_err(|error| {
-                    format!(
-                        "Cannot locate Kosha Core service directory: {error}"
-                    )
-                })?;
+        let service_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../services/core")
+            .canonicalize()
+            .map_err(|error| format!("Cannot locate Kosha Core service directory: {error}"))?;
 
         #[cfg(target_os = "windows")]
-        let python = service_dir
-            .join(".venv")
-            .join("Scripts")
-            .join("python.exe");
+        let python = service_dir.join(".venv").join("Scripts").join("python.exe");
 
         #[cfg(not(target_os = "windows"))]
-        let python = service_dir
-            .join(".venv")
-            .join("bin")
-            .join("python");
+        let python = service_dir.join(".venv").join("bin").join("python");
 
         if !python.is_file() {
-            return Err(
-                "Kosha Core virtual environment is missing. \
+            return Err("Kosha Core virtual environment is missing. \
                  Run `uv sync --directory services/core`."
-                    .to_string(),
-            );
+                .to_string());
         }
 
-        let listener =
-            TcpListener::bind(("127.0.0.1", 0))
-                .map_err(|error| {
-                    format!("Cannot allocate backend port: {error}")
-                })?;
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .map_err(|error| format!("Cannot allocate backend port: {error}"))?;
 
         let port = listener
             .local_addr()
-            .map_err(|error| {
-                format!("Cannot read backend port: {error}")
-            })?
+            .map_err(|error| format!("Cannot read backend port: {error}"))?
             .port();
 
         // The port is released immediately before starting Uvicorn.
@@ -236,9 +205,9 @@ impl BackendRuntime {
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
 
-        let mut child = command.spawn().map_err(|error| {
-            format!("Failed to launch Kosha Core: {error}")
-        })?;
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("Failed to launch Kosha Core: {error}"))?;
 
         let started_at = Instant::now();
 
@@ -252,18 +221,14 @@ impl BackendRuntime {
 
             match child.try_wait() {
                 Ok(Some(status)) => {
-                    return Err(format!(
-                        "Kosha Core exited before becoming ready: {status}"
-                    ));
+                    return Err(format!("Kosha Core exited before becoming ready: {status}"));
                 }
                 Ok(None) => {}
                 Err(error) => {
                     let _ = child.kill();
                     let _ = child.wait();
 
-                    return Err(format!(
-                        "Cannot monitor Kosha Core: {error}"
-                    ));
+                    return Err(format!("Cannot monitor Kosha Core: {error}"));
                 }
             }
 
@@ -283,10 +248,7 @@ impl BackendRuntime {
                 let _ = child.kill();
                 let _ = child.wait();
 
-                return Err(
-                    "Kosha Core did not become ready within 20 seconds."
-                        .to_string(),
-                );
+                return Err("Kosha Core did not become ready within 20 seconds.".to_string());
             }
 
             thread::sleep(HEALTH_CHECK_INTERVAL);
@@ -294,21 +256,13 @@ impl BackendRuntime {
     }
 
     fn check_health(port: u16, token: &str) -> bool {
-        let address =
-            SocketAddr::from(([127, 0, 0, 1], port));
+        let address = SocketAddr::from(([127, 0, 0, 1], port));
 
-        let Ok(stream) =
-            TcpStream::connect_timeout(
-                &address,
-                Duration::from_millis(400),
-            )
-        else {
+        let Ok(stream) = TcpStream::connect_timeout(&address, Duration::from_millis(400)) else {
             return false;
         };
 
-        let _ = stream.set_read_timeout(
-            Some(Duration::from_secs(2)),
-        );
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
 
         let mut stream = BufReader::new(stream);
 
@@ -319,11 +273,7 @@ impl BackendRuntime {
              Connection: close\r\n\r\n"
         );
 
-        if stream
-            .get_mut()
-            .write_all(request.as_bytes())
-            .is_err()
-        {
+        if stream.get_mut().write_all(request.as_bytes()).is_err() {
             return false;
         }
 
@@ -333,13 +283,11 @@ impl BackendRuntime {
             return false;
         }
 
-        status_line.starts_with("HTTP/1.1 200 ")
-            || status_line.starts_with("HTTP/1.0 200 ")
+        status_line.starts_with("HTTP/1.1 200 ") || status_line.starts_with("HTTP/1.0 200 ")
     }
 
     fn status(&mut self) -> CoreStatus {
-        let process_status =
-            self.child.as_mut().map(|child| child.try_wait());
+        let process_status = self.child.as_mut().map(|child| child.try_wait());
 
         match process_status {
             Some(Ok(Some(exit_status))) => {
@@ -348,37 +296,27 @@ impl BackendRuntime {
                 self.session_token = None;
                 self.phase = RuntimePhase::Unavailable;
 
-                self.detail = Some(format!(
-                    "Kosha Core exited unexpectedly: {exit_status}"
-                ));
+                self.detail = Some(format!("Kosha Core exited unexpectedly: {exit_status}"));
             }
 
             Some(Err(error)) => {
                 self.phase = RuntimePhase::Unavailable;
 
-                self.detail = Some(format!(
-                    "Cannot inspect Kosha Core process: {error}"
-                ));
+                self.detail = Some(format!("Cannot inspect Kosha Core process: {error}"));
             }
 
             _ => {}
         }
 
         if self.phase == RuntimePhase::Ready {
-            let healthy =
-                match (self.port, self.session_token.clone()) {
-                    (Some(port), Some(token)) => {
-                        Self::check_health(port, &token)
-                    }
-                    _ => false,
-                };
+            let healthy = match (self.port, self.session_token.clone()) {
+                (Some(port), Some(token)) => Self::check_health(port, &token),
+                _ => false,
+            };
 
             if !healthy {
                 self.phase = RuntimePhase::Unavailable;
-                self.detail = Some(
-                    "Kosha Core is not responding to health checks."
-                        .to_string(),
-                );
+                self.detail = Some("Kosha Core is not responding to health checks.".to_string());
             }
         }
 
