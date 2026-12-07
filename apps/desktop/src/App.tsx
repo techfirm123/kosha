@@ -1,4 +1,5 @@
-import { useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useState, useEffect, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import "./App.css";
 
 type IconName =
@@ -30,71 +31,71 @@ const navigationGroups: {
   label: string;
   items: NavItem[];
 }[] = [
-  {
-    label: "WORKSPACE",
-    items: [
-      {
-        id: "desk",
-        label: "Intelligence Desk",
-        icon: "sparkles",
-        description: "Your central space for thinking, exploring ideas and working with Kosha.",
-      },
-      {
-        id: "conversations",
-        label: "Conversations",
-        icon: "messages",
-        description: "Your conversations and ongoing interactions with Kosha.",
-      },
-      {
-        id: "knowledge",
-        label: "Knowledge",
-        icon: "book",
-        description: "Your personal information, documents, memories and connected knowledge.",
-      },
-      {
-        id: "projects",
-        label: "Project Spaces",
-        icon: "folder",
-        description: "Organize context, conversations, documents and work around your projects.",
-      },
-      {
-        id: "research",
-        label: "Research",
-        icon: "compass",
-        description: "Investigate topics, evaluate evidence and develop structured findings.",
-      },
-      {
-        id: "developer",
-        label: "Developer Intelligence",
-        icon: "code",
-        description: "Understand repositories, investigate errors and work with software projects.",
-      },
-    ],
-  },
-  {
-    label: "PERSONAL",
-    items: [
-      {
-        id: "tasks",
-        label: "Tasks",
-        icon: "check",
-        description: "Manage personal responsibilities, priorities and plans.",
-      },
-      {
-        id: "agents",
-        label: "AI Workforce",
-        icon: "bot",
-        description: "Coordinate specialized assistants and approved AI workflows.",
-      },
-      {
-        id: "creation",
-        label: "Creation Studio",
-        icon: "file",
-        description: "Create documents, reports, presentations and other useful artifacts.",
-      },
-    ],
-  },
-];
+    {
+      label: "WORKSPACE",
+      items: [
+        {
+          id: "desk",
+          label: "Intelligence Desk",
+          icon: "sparkles",
+          description: "Your central space for thinking, exploring ideas and working with Kosha.",
+        },
+        {
+          id: "conversations",
+          label: "Conversations",
+          icon: "messages",
+          description: "Your conversations and ongoing interactions with Kosha.",
+        },
+        {
+          id: "knowledge",
+          label: "Knowledge",
+          icon: "book",
+          description: "Your personal information, documents, memories and connected knowledge.",
+        },
+        {
+          id: "projects",
+          label: "Project Spaces",
+          icon: "folder",
+          description: "Organize context, conversations, documents and work around your projects.",
+        },
+        {
+          id: "research",
+          label: "Research",
+          icon: "compass",
+          description: "Investigate topics, evaluate evidence and develop structured findings.",
+        },
+        {
+          id: "developer",
+          label: "Developer Intelligence",
+          icon: "code",
+          description: "Understand repositories, investigate errors and work with software projects.",
+        },
+      ],
+    },
+    {
+      label: "PERSONAL",
+      items: [
+        {
+          id: "tasks",
+          label: "Tasks",
+          icon: "check",
+          description: "Manage personal responsibilities, priorities and plans.",
+        },
+        {
+          id: "agents",
+          label: "AI Workforce",
+          icon: "bot",
+          description: "Coordinate specialized assistants and approved AI workflows.",
+        },
+        {
+          id: "creation",
+          label: "Creation Studio",
+          icon: "file",
+          description: "Create documents, reports, presentations and other useful artifacts.",
+        },
+      ],
+    },
+  ];
 
 const quickActions = [
   {
@@ -233,10 +234,52 @@ function Icon({
   );
 }
 
+type CoreStatus = {
+  state: "ready" | "starting" | "unavailable";
+  detail: string | null;
+};
+
 function App() {
   const [activeId, setActiveId] = useState("desk");
   const [draft, setDraft] = useState("");
   const [notice, setNotice] = useState("");
+  const [coreStatus, setCoreStatus] = useState<CoreStatus>({
+    state: "starting",
+    detail: null,
+  });
+
+  useEffect(() => {
+    let active = true;
+
+    const refreshStatus = async () => {
+      try {
+        const status = await invoke<CoreStatus>("core_status");
+
+        if (active) {
+          setCoreStatus(status);
+        }
+      } catch (error) {
+        if (active) {
+          setCoreStatus({
+            state: "unavailable",
+            detail: String(error),
+          });
+        }
+      }
+    };
+
+    void refreshStatus();
+
+    const intervalId = window.setInterval(
+      () => void refreshStatus(),
+      4000,
+    );
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, []);
 
   const allNavigationItems = navigationGroups.flatMap((group) => group.items);
 
@@ -312,9 +355,8 @@ function App() {
                 <button
                   type="button"
                   key={item.id}
-                  className={`nav-item ${
-                    activeId === item.id ? "is-active" : ""
-                  }`}
+                  className={`nav-item ${activeId === item.id ? "is-active" : ""
+                    }`}
                   onClick={() => selectNavigation(item.id)}
                   aria-current={activeId === item.id ? "page" : undefined}
                 >
@@ -332,9 +374,8 @@ function App() {
         <div className="sidebar-bottom">
           <button
             type="button"
-            className={`nav-item settings-link ${
-              activeId === "settings" ? "is-active" : ""
-            }`}
+            className={`nav-item settings-link ${activeId === "settings" ? "is-active" : ""
+              }`}
             onClick={() => selectNavigation("settings")}
             aria-current={activeId === "settings" ? "page" : undefined}
           >
@@ -364,9 +405,29 @@ function App() {
           </div>
 
           <div className="topbar-right">
-            <div className="connection-status">
-              <span className="connection-indicator" />
-              <span>Core not connected</span>
+            <div
+              className="connection-status"
+              title={coreStatus.detail ?? "Kosha Core status"}
+              aria-live="polite"
+            >
+              <span
+                className="connection-indicator"
+                style={{
+                  background:
+                    coreStatus.state === "ready"
+                      ? "#62bd8a"
+                      : coreStatus.state === "starting"
+                        ? "#c49d5f"
+                        : "#c77979",
+                }}
+              />
+              <span>
+                {coreStatus.state === "ready"
+                  ? "Core ready"
+                  : coreStatus.state === "starting"
+                    ? "Core starting"
+                    : "Core unavailable"}
+              </span>
             </div>
             <div className="topbar-divider" />
             <div className="profile-avatar" title="Personal workspace">
