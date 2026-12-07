@@ -6,10 +6,7 @@ import pytest
 
 import kosha_core.persistence.repositories.app_metadata as app_metadata_module
 from kosha_core.persistence.database import Database
-from kosha_core.persistence.repositories import (
-    AppMetadataEntry,
-    AppMetadataRepository,
-)
+from kosha_core.persistence.repositories import AppMetadataEntry, AppMetadataRepository
 
 
 @pytest.fixture
@@ -90,6 +87,47 @@ def test_upsert_updates_existing_entry_and_preserves_created_at(
     assert updated.value == "Kosha Intelligence"
     assert updated.created_at == original.created_at
     assert updated.updated_at > original.updated_at
+
+
+def test_set_if_absent_does_not_overwrite_existing_entry(
+    repository: AppMetadataRepository,
+) -> None:
+    original = repository.set_if_absent(
+        "core.first_initialized_at",
+        "2026-12-07T10:00:00+00:00",
+    )
+
+    subsequent = repository.set_if_absent(
+        "core.first_initialized_at",
+        "2026-12-08T10:00:00+00:00",
+    )
+
+    assert subsequent == original
+    assert subsequent.value == "2026-12-07T10:00:00+00:00"
+
+
+def test_upsert_many_persists_entries_atomically(
+    repository: AppMetadataRepository,
+) -> None:
+    entries = repository.upsert_many(
+        {
+            "core.last_started_at": "2026-12-07T10:00:00+00:00",
+            "core.last_started_version": "0.1.0",
+        }
+    )
+
+    assert len(entries) == 2
+    assert entries[0].key == "core.last_started_at"
+    assert entries[0].value == "2026-12-07T10:00:00+00:00"
+    assert entries[1].key == "core.last_started_version"
+    assert entries[1].value == "0.1.0"
+    assert entries[0].updated_at == entries[1].updated_at
+
+
+def test_upsert_many_returns_empty_list_for_empty_mapping(
+    repository: AppMetadataRepository,
+) -> None:
+    assert repository.upsert_many({}) == []
 
 
 def test_delete_removes_existing_entry(

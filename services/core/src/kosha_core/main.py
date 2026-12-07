@@ -12,7 +12,9 @@ from fastapi.responses import JSONResponse, Response
 from kosha_core import __version__
 from kosha_core.api.routes.health import router as health_router
 from kosha_core.config import Settings
+from kosha_core.lifecycle import record_core_start
 from kosha_core.persistence.database import Database
+from kosha_core.persistence.repositories import AppMetadataRepository
 
 logger = logging.getLogger("kosha_core")
 
@@ -24,7 +26,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-        """Initialize the local database before the API becomes ready."""
+        """Initialize persistence and lifecycle metadata before readiness."""
 
         database: Database | None = None
 
@@ -46,6 +48,18 @@ def create_app(config: Settings | None = None) -> FastAPI:
             await asyncio.to_thread(database.initialize)
 
             logger.info("Kosha database initialized.")
+
+            # Record lifecycle metadata before exposing the application
+            # as ready. A failure here must prevent successful startup.
+            metadata_repository = AppMetadataRepository(database)
+
+            await asyncio.to_thread(
+                record_core_start,
+                metadata_repository,
+                __version__,
+            )
+
+            logger.info("Kosha Core lifecycle metadata recorded.")
 
         application.state.database = database
 

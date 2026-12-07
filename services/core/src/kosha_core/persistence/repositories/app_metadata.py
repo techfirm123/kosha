@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -61,18 +62,14 @@ class AppMetadataRepository:
 
         return self._to_entry(row)
 
-    def upsert(self, key: str, value: str) -> AppMetadataEntry:
-        """Insert or update an entry in an atomic write transaction.
+    def set_if_absent(self, key: str, value: str) -> AppMetadataEntry:
+        """Insert an entry only when its key does not already exist.
 
-        When the key already exists, its original created_at value is
-        preserved and updated_at is refreshed.
+        This operation is atomic. If another process has already inserted
+        the key, its existing value and timestamps are preserved.
         """
 
-        self._validate_key(key)
-
-        if not isinstance(value, str):
-            raise TypeError("Application metadata value must be a string.")
-
+        self._validate_entry(key, value)
         timestamp = _utc_timestamp()
 
         try:
@@ -86,9 +83,7 @@ class AppMetadataRepository:
                         updated_at
                     )
                     VALUES (?, ?, ?, ?)
-                    ON CONFLICT(key) DO UPDATE SET
-                        value = excluded.value,
-                        updated_at = excluded.updated_at
+                    ON CONFLICT(key) DO NOTHING
                     """,
                     (
                         key,
@@ -109,17 +104,95 @@ class AppMetadataRepository:
 
                 if row is None:
                     raise AppMetadataRepositoryError(
-                        "Application metadata was not available after upsert."
+                        "Application metadata was not available after insertion."
                     )
 
                 entry = self._to_entry(row)
 
         except (DatabaseError, sqlite3.Error) as error:
             raise AppMetadataRepositoryError(
-                "Cannot persist application metadata."
+                "Cannot initialize application metadata."
             ) from error
 
         return entry
+
+    def upsert(self, key: str, value: str) -> AppMetadataEntry:
+        """Insert or update a single application metadata entry."""
+
+        entries = self.upsert_many({key: value})
+        return entries[0]
+
+    def upsert_many(
+        self,
+        values: Mapping[str, str],
+    ) -> list[AppMetadataEntry]:
+        """Insert or update multiple entries in one atomic transaction.
+
+        All entries in the batch receive the same updated_at timestamp.
+        Original created_at values are preserved for existing entries.
+        """
+
+        if not isinstance(values, Mapping):
+            raise TypeError("Application metadata values must be a mapping.")
+
+        items = list(values.items())
+
+        if not items:
+            return []
+
+        for key, value in items:
+            self._validate_entry(key, value)
+
+        timestamp = _utc_timestamp()
+        entries: list[AppMetadataEntry] = []
+
+        try:
+            with self._database.transaction() as connection:
+                for key, value in items:
+                    connection.execute(
+                        """
+                        INSERT INTO app_metadata (
+                            key,
+                            value,
+                            created_at,
+                            updated_at
+                        )
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET
+                            value = excluded.value,
+                            updated_at = excluded.updated_at
+                        """,
+                        (
+                            key,
+                            value,
+                            timestamp,
+                            timestamp,
+                        ),
+                    )
+
+                for key, _ in items:
+                    row = connection.execute(
+                        """
+                        SELECT key, value, created_at, updated_at
+                        FROM app_metadata
+                        WHERE key = ?
+                        """,
+                        (key,),
+                    ).fetchone()
+
+                    if row is None:
+                        raise AppMetadataRepositoryError(
+                            "Application metadata was not available after upsert."
+                        )
+
+                    entries.append(self._to_entry(row))
+
+        except (DatabaseError, sqlite3.Error) as error:
+            raise AppMetadataRepositoryError(
+                "Cannot persist application metadata."
+            ) from error
+
+        return entries
 
     def delete(self, key: str) -> bool:
         """Delete an entry and report whether a row was removed."""
@@ -151,6 +224,15 @@ class AppMetadataRepository:
 
         if not isinstance(key, str) or not key.strip():
             raise ValueError("Application metadata key must be non-empty.")
+
+    @classmethod
+    def _validate_entry(cls, key: str, value: str) -> None:
+        """Validate a metadata key and value before persistence."""
+
+        cls._validate_key(key)
+
+        if not isinstance(value, str):
+            raise TypeError("Application metadata value must be a string.")
 
     @staticmethod
     def _to_entry(row: sqlite3.Row) -> AppMetadataEntry:
