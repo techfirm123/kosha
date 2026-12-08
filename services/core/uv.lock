@@ -140,12 +140,12 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "httpx2" },
     { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx2" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -153,12 +153,12 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.165.1,<0.166.0" },
+    { name = "httpx2", specifier = ">=2.17.2,<3.0.0" },
     { name = "uvicorn", specifier = ">=0.55.0,<0.56.0" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx2", specifier = ">=2.17.2,<3.0.0" },
     { name = "pytest", specifier = ">=9.0.0,<10.0.0" },
     { name = "ruff", specifier = ">=0.17.0,<0.18.0" },
 ]

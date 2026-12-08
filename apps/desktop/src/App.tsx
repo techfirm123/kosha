@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { AiRuntimePanel } from "./AiRuntimePanel";
 import "./App.css";
 
 type ThemePreference = "system" | "dark" | "light";
@@ -238,7 +239,7 @@ const iconPaths: Record<IconName, ReactNode> = {
   sun: (
     <>
       <circle cx="12" cy="12" r="4" />
-      <path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.65 17.65l1.42 1.42M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.65 6.35l1.42-1.42" />
+      <path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.65 17.65l1.42 1.42M2 12h2M20 12h2M4.93 19.07l-1.42 1.42M17.65 6.35l1.42-1.42" />
     </>
   ),
 
@@ -479,7 +480,6 @@ function App() {
         { theme },
       );
 
-      // Apply the new appearance only after persistence succeeds.
       setThemePreference(updated.appearance.theme);
       setConfigurationStatus("Appearance preference saved.");
     } catch (error) {
@@ -651,9 +651,6 @@ function App() {
 
         <div className="content-area">
           {isIntelligenceDesk ? (
-            // --------------------------------------------------
-            // Intelligence Desk
-            // --------------------------------------------------
             <section className="desk-content">
               <div className="welcome-section">
                 <div className="eyebrow">
@@ -812,9 +809,6 @@ function App() {
               </footer>
             </section>
           ) : isSettingsPage ? (
-            // --------------------------------------------------
-            // Settings
-            // --------------------------------------------------
             <section className="settings-page">
               <div className="settings-heading">
                 <div className="eyebrow">
@@ -982,6 +976,10 @@ function App() {
                 </div>
               </section>
 
+              <AiRuntimePanel
+                coreReady={coreStatus.state === "ready"}
+              />
+
               <div className="settings-privacy-note">
                 <span className="principle-icon">
                   <Icon name="lock" size={17} />
@@ -1000,9 +998,6 @@ function App() {
               </div>
             </section>
           ) : (
-            // --------------------------------------------------
-            // Planned workspace pages
-            // --------------------------------------------------
             <section className="placeholder-page">
               <div className="placeholder-icon">
                 <Icon name={activeItem.icon} size={27} />

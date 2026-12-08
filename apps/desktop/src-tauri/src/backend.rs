@@ -1,6 +1,7 @@
 use serde::Serialize;
+use serde_json::Value;
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -15,6 +16,10 @@ use uuid::Uuid;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
 const HEALTH_CHECK_INTERVAL: Duration = Duration::from_millis(150);
+
+const CORE_API_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+const CORE_API_READ_TIMEOUT: Duration = Duration::from_secs(8);
+const CORE_API_MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct BackendState {
@@ -43,6 +48,13 @@ struct BackendRuntime {
 pub struct CoreStatus {
     state: String,
     detail: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoreApiResponse {
+    pub status_code: u16,
+    pub payload: Value,
 }
 
 impl BackendState {
@@ -100,6 +112,44 @@ impl BackendState {
                 detail: Some("Backend runtime state is unavailable.".to_string()),
             },
         }
+    }
+
+    pub fn get_ai_runtime(&self) -> Result<CoreApiResponse, String> {
+        self.request_core_json("/ai/runtime")
+    }
+
+    pub fn get_ai_models(&self) -> Result<CoreApiResponse, String> {
+        self.request_core_json("/ai/models")
+    }
+
+    fn request_core_json(&self, path: &str) -> Result<CoreApiResponse, String> {
+        if self.shutdown_requested.load(Ordering::SeqCst) {
+            return Err("Kosha Core is shutting down.".to_string());
+        }
+
+        let (port, session_token) = {
+            let runtime = self
+                .runtime
+                .lock()
+                .map_err(|_| "Backend runtime state is unavailable.".to_string())?;
+
+            if runtime.phase != RuntimePhase::Ready {
+                return Err("Kosha Core is not ready.".to_string());
+            }
+
+            let port = runtime
+                .port
+                .ok_or_else(|| "Kosha Core port is unavailable.".to_string())?;
+
+            let session_token = runtime
+                .session_token
+                .clone()
+                .ok_or_else(|| "Kosha Core session is unavailable.".to_string())?;
+
+            (port, session_token)
+        };
+
+        send_core_json_request(port, &session_token, path)
     }
 
     pub fn shutdown(&self) {
@@ -360,5 +410,234 @@ impl BackendRuntime {
         self.port = None;
         self.session_token = None;
         self.phase = RuntimePhase::Unavailable;
+    }
+}
+
+fn send_core_json_request(
+    port: u16,
+    session_token: &str,
+    path: &str,
+) -> Result<CoreApiResponse, String> {
+    // This bridge intentionally exposes only fixed Core endpoints.
+    if !matches!(path, "/ai/runtime" | "/ai/models") {
+        return Err("Core API endpoint is not permitted.".to_string());
+    }
+
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+
+    let mut stream = TcpStream::connect_timeout(&address, CORE_API_CONNECT_TIMEOUT)
+        .map_err(|_| "Cannot connect to Kosha Core.".to_string())?;
+
+    stream
+        .set_read_timeout(Some(CORE_API_READ_TIMEOUT))
+        .map_err(|_| "Cannot configure Kosha Core response timeout.".to_string())?;
+
+    stream
+        .set_write_timeout(Some(CORE_API_CONNECT_TIMEOUT))
+        .map_err(|_| "Cannot configure Kosha Core request timeout.".to_string())?;
+
+    let request = format!(
+        "GET {path} HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port}\r\n\
+         X-Kosha-Session: {session_token}\r\n\
+         Accept: application/json\r\n\
+         Connection: close\r\n\r\n"
+    );
+
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|_| "Cannot send request to Kosha Core.".to_string())?;
+
+    let mut response = Vec::new();
+
+    stream
+        .take((CORE_API_MAX_RESPONSE_BYTES + 1) as u64)
+        .read_to_end(&mut response)
+        .map_err(|_| "Cannot read the Kosha Core response.".to_string())?;
+
+    if response.len() > CORE_API_MAX_RESPONSE_BYTES {
+        return Err("Kosha Core response exceeded the permitted size.".to_string());
+    }
+
+    parse_core_http_response(&response)
+}
+
+fn parse_core_http_response(response: &[u8]) -> Result<CoreApiResponse, String> {
+    let header_end = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or_else(|| "Kosha Core returned an invalid HTTP response.".to_string())?;
+
+    let header_bytes = &response[..header_end];
+
+    let header_text = std::str::from_utf8(header_bytes)
+        .map_err(|_| "Kosha Core returned invalid HTTP headers.".to_string())?;
+
+    let mut lines = header_text.split("\r\n");
+
+    let status_line = lines
+        .next()
+        .ok_or_else(|| "Kosha Core omitted its HTTP status.".to_string())?;
+
+    let mut status_parts = status_line.split_whitespace();
+
+    let protocol = status_parts.next().unwrap_or_default();
+    let status_code = status_parts
+        .next()
+        .ok_or_else(|| "Kosha Core returned an invalid HTTP status.".to_string())?
+        .parse::<u16>()
+        .map_err(|_| "Kosha Core returned an invalid HTTP status.".to_string())?;
+
+    if !matches!(protocol, "HTTP/1.0" | "HTTP/1.1") {
+        return Err("Kosha Core returned an unsupported HTTP version.".to_string());
+    }
+
+    let mut content_length: Option<usize> = None;
+
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            let header_name = name.trim().to_ascii_lowercase();
+            let header_value = value.trim();
+
+            if header_name == "content-length" {
+                if content_length.is_some() {
+                    return Err("Kosha Core returned duplicate content lengths.".to_string());
+                }
+
+                content_length =
+                    Some(header_value.parse::<usize>().map_err(|_| {
+                        "Kosha Core returned an invalid content length.".to_string()
+                    })?);
+            }
+
+            if header_name == "transfer-encoding" && header_value.eq_ignore_ascii_case("chunked") {
+                return Err("Kosha Core returned an unsupported response encoding.".to_string());
+            }
+        }
+    }
+
+    let body_start = header_end + 4;
+    let response_body = &response[body_start..];
+
+    let body = if let Some(expected_length) = content_length {
+        if expected_length > CORE_API_MAX_RESPONSE_BYTES {
+            return Err("Kosha Core response exceeded the permitted size.".to_string());
+        }
+
+        if response_body.len() < expected_length {
+            return Err("Kosha Core returned an incomplete response.".to_string());
+        }
+
+        &response_body[..expected_length]
+    } else {
+        response_body
+    };
+
+    let payload: Value = serde_json::from_slice(body)
+        .map_err(|_| "Kosha Core returned an invalid JSON response.".to_string())?;
+
+    Ok(CoreApiResponse {
+        status_code,
+        payload,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    fn json_response(status: &str, body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 {status}\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\r\n\
+             {body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn parses_successful_json_response() {
+        let response = json_response("200 OK", r#"{"provider":"ollama","state":"available"}"#);
+
+        let parsed = parse_core_http_response(&response).unwrap();
+
+        assert_eq!(parsed.status_code, 200);
+        assert_eq!(parsed.payload["provider"], "ollama");
+        assert_eq!(parsed.payload["state"], "available");
+    }
+
+    #[test]
+    fn preserves_non_success_status_and_json_body() {
+        let response = json_response(
+            "503 Service Unavailable",
+            r#"{"provider":"ollama","models":[],"error":{"code":"provider_unavailable"}}"#,
+        );
+
+        let parsed = parse_core_http_response(&response).unwrap();
+
+        assert_eq!(parsed.status_code, 503);
+        assert_eq!(parsed.payload["models"], serde_json::json!([]));
+        assert_eq!(parsed.payload["error"]["code"], "provider_unavailable");
+    }
+
+    #[test]
+    fn rejects_invalid_json_response() {
+        let response = json_response("200 OK", "not-json");
+
+        let result = parse_core_http_response(&response);
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn rejects_unsupported_endpoint() {
+        let result = send_core_json_request(11434, "test-secret", "/api/pull");
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn sends_authenticated_request_to_core_and_accepts_503() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+
+        let port = listener.local_addr().unwrap().port();
+
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+
+            loop {
+                let mut line = String::new();
+
+                reader.read_line(&mut line).unwrap();
+
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+
+                request.push_str(&line);
+            }
+
+            assert!(request.starts_with("GET /ai/models HTTP/1.1\r\n"));
+            assert!(request.contains("X-Kosha-Session: test-session-secret\r\n"));
+
+            let body =
+                r#"{"provider":"ollama","models":[],"error":{"code":"provider_unavailable"}}"#;
+            let response = json_response("503 Service Unavailable", body);
+
+            stream.write_all(&response).unwrap();
+        });
+
+        let response = send_core_json_request(port, "test-session-secret", "/ai/models").unwrap();
+
+        server.join().unwrap();
+
+        assert_eq!(response.status_code, 503);
+        assert_eq!(response.payload["error"]["code"], "provider_unavailable");
     }
 }

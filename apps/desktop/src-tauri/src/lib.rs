@@ -10,6 +10,20 @@ fn core_status(state: tauri::State<'_, backend::BackendState>) -> backend::CoreS
 }
 
 #[tauri::command]
+fn get_ai_runtime(
+    state: tauri::State<'_, backend::BackendState>,
+) -> Result<backend::CoreApiResponse, String> {
+    state.get_ai_runtime()
+}
+
+#[tauri::command]
+fn get_ai_models(
+    state: tauri::State<'_, backend::BackendState>,
+) -> Result<backend::CoreApiResponse, String> {
+    state.get_ai_models()
+}
+
+#[tauri::command]
 fn instance_info(state: tauri::State<'_, instance::InstanceContext>) -> instance::InstanceInfo {
     state.info()
 }
@@ -83,6 +97,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             core_status,
+            get_ai_runtime,
+            get_ai_models,
             instance_info,
             get_configuration,
             set_theme

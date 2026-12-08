@@ -10,6 +10,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from kosha_core import __version__
+from kosha_core.ai.providers.ollama import OllamaProvider
+from kosha_core.api.routes.ai_runtime import router as ai_runtime_router
 from kosha_core.api.routes.health import router as health_router
 from kosha_core.config import Settings
 from kosha_core.lifecycle import record_core_start
@@ -26,49 +28,56 @@ def create_app(config: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-        """Initialize persistence and lifecycle metadata before readiness."""
+        """Initialize Core services and release their resources on shutdown."""
 
-        database: Database | None = None
+        provider = OllamaProvider(
+            base_url=current_settings.ollama_base_url,
+            timeout_seconds=current_settings.ollama_timeout_seconds,
+        )
 
-        if current_settings.database_path is None:
-            if current_settings.environment == "desktop":
-                raise RuntimeError(
-                    "KOSHA_DATABASE_PATH must be configured in desktop mode."
-                )
-
-            logger.info(
-                "No database path configured; running without persistent "
-                "database storage."
-            )
-        else:
-            database = Database(current_settings.database_path)
-
-            # Database creation and schema migrations happen before Uvicorn
-            # reports the application as ready.
-            await asyncio.to_thread(database.initialize)
-
-            logger.info("Kosha database initialized.")
-
-            # Record lifecycle metadata before exposing the application
-            # as ready. A failure here must prevent successful startup.
-            metadata_repository = AppMetadataRepository(database)
-
-            await asyncio.to_thread(
-                record_core_start,
-                metadata_repository,
-                __version__,
-            )
-
-            logger.info("Kosha Core lifecycle metadata recorded.")
-
-        application.state.database = database
+        application.state.ai_provider = provider
+        application.state.database = None
 
         try:
+            database: Database | None = None
+
+            if current_settings.database_path is None:
+                if current_settings.environment == "desktop":
+                    raise RuntimeError(
+                        "KOSHA_DATABASE_PATH must be configured in desktop mode."
+                    )
+
+                logger.info(
+                    "No database path configured; running without persistent "
+                    "database storage."
+                )
+            else:
+                database = Database(current_settings.database_path)
+
+                await asyncio.to_thread(database.initialize)
+
+                logger.info("Kosha database initialized.")
+
+                metadata_repository = AppMetadataRepository(database)
+
+                await asyncio.to_thread(
+                    record_core_start,
+                    metadata_repository,
+                    __version__,
+                )
+
+                logger.info("Kosha Core lifecycle metadata recorded.")
+
+            application.state.database = database
+
+            # Do not contact Ollama during startup. Kosha must remain
+            # available when the local inference runtime is not running.
             yield
+
         finally:
-            # Database connections are short-lived and owned by individual
-            # operations. There is no persistent connection to close here.
             application.state.database = None
+            application.state.ai_provider = None
+            await provider.aclose()
 
     application = FastAPI(
         title=current_settings.app_name,
@@ -97,7 +106,6 @@ def create_app(config: Settings | None = None) -> FastAPI:
 
         token = current_settings.session_token
 
-        # Standalone development mode permits local health checks.
         if current_settings.environment == "development" and not token:
             return await call_next(request)
 
@@ -123,7 +131,11 @@ def create_app(config: Settings | None = None) -> FastAPI:
 
         return await call_next(request)
 
-    application.include_router(health_router, prefix="/health")
+    application.include_router(
+        health_router,
+        prefix="/health",
+    )
+    application.include_router(ai_runtime_router)
 
     return application
 

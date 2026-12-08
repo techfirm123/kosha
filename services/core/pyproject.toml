@@ -5,12 +5,12 @@ description = "Local intelligence engine for Kosha"
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "fastapi>=0.165.1,<0.166.0",
+    "httpx2>=2.17.2,<3.0.0",
     "uvicorn>=0.55.0,<0.56.0"
 ]
 
 [dependency-groups]
 dev = [
-    "httpx2>=2.17.2,<3.0.0",
     "pytest>=9.0.0,<10.0.0",
     "ruff>=0.17.0,<0.18.0"
 ]
