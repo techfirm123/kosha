@@ -12,8 +12,14 @@ from fastapi.responses import JSONResponse, Response
 from kosha_core import __version__
 from kosha_core.ai.providers.ollama import OllamaProvider
 from kosha_core.api.routes.ai_runtime import router as ai_runtime_router
+from kosha_core.api.routes.developer_intelligence import (
+    router as developer_intelligence_router,
+)
 from kosha_core.api.routes.health import router as health_router
 from kosha_core.config import Settings
+from kosha_core.developer_intelligence.repository.service import (
+    RepositoryIntakeService,
+)
 from kosha_core.lifecycle import record_core_start
 from kosha_core.persistence.database import Database
 from kosha_core.persistence.repositories import AppMetadataRepository
@@ -43,13 +49,10 @@ def create_app(config: Settings | None = None) -> FastAPI:
 
             if current_settings.database_path is None:
                 if current_settings.environment == "desktop":
-                    raise RuntimeError(
-                        "KOSHA_DATABASE_PATH must be configured in desktop mode."
-                    )
+                    raise RuntimeError("KOSHA_DATABASE_PATH must be configured in desktop mode.")
 
                 logger.info(
-                    "No database path configured; running without persistent "
-                    "database storage."
+                    "No database path configured; running without persistent database storage."
                 )
             else:
                 database = Database(current_settings.database_path)
@@ -83,19 +86,13 @@ def create_app(config: Settings | None = None) -> FastAPI:
         title=current_settings.app_name,
         description="Local intelligence engine powering Kosha.",
         version=__version__,
-        docs_url=(
-            "/docs"
-            if current_settings.environment == "development"
-            else None
-        ),
+        docs_url=("/docs" if current_settings.environment == "development" else None),
         redoc_url=None,
-        openapi_url=(
-            "/openapi.json"
-            if current_settings.environment == "development"
-            else None
-        ),
+        openapi_url=("/openapi.json" if current_settings.environment == "development" else None),
         lifespan=lifespan,
     )
+
+    application.state.repository_intake = RepositoryIntakeService()
 
     @application.middleware("http")
     async def authenticate_desktop_session(
@@ -136,6 +133,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
         prefix="/health",
     )
     application.include_router(ai_runtime_router)
+    application.include_router(developer_intelligence_router)
 
     return application
 
