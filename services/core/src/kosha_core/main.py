@@ -40,6 +40,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
         provider = OllamaProvider(
             base_url=current_settings.ollama_base_url,
             timeout_seconds=current_settings.ollama_timeout_seconds,
+            generation_timeout_seconds=(current_settings.ollama_generation_timeout_seconds),
         )
 
         application.state.ai_provider = provider
@@ -74,8 +75,6 @@ def create_app(config: Settings | None = None) -> FastAPI:
 
             application.state.database = database
 
-            # Do not contact Ollama during startup. Kosha must remain
-            # available when the local inference runtime is not running.
             yield
 
         finally:
