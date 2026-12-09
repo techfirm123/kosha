@@ -122,6 +122,32 @@ impl BackendState {
         self.request_core_json("/ai/models")
     }
 
+    pub(crate) fn core_connection(&self) -> Result<(u16, String), String> {
+        if self.shutdown_requested.load(Ordering::SeqCst) {
+            return Err("Kosha Core is shutting down.".to_string());
+        }
+
+        let runtime = self
+            .runtime
+            .lock()
+            .map_err(|_| "Backend runtime state is unavailable.".to_string())?;
+
+        if runtime.phase != RuntimePhase::Ready {
+            return Err("Kosha Core is not ready.".to_string());
+        }
+
+        let port = runtime
+            .port
+            .ok_or_else(|| "Kosha Core port is unavailable.".to_string())?;
+
+        let session_token = runtime
+            .session_token
+            .clone()
+            .ok_or_else(|| "Kosha Core session is unavailable.".to_string())?;
+
+        Ok((port, session_token))
+    }
+
     fn request_core_json(&self, path: &str) -> Result<CoreApiResponse, String> {
         if self.shutdown_requested.load(Ordering::SeqCst) {
             return Err("Kosha Core is shutting down.".to_string());
@@ -236,9 +262,6 @@ impl BackendRuntime {
             .map_err(|error| format!("Cannot read backend port: {error}"))?
             .port();
 
-        // The port is released immediately before starting Uvicorn.
-        // If another process takes it, the health check will fail and
-        // the child process will be cleaned up.
         drop(listener);
 
         let session_token = Uuid::new_v4().to_string();
@@ -396,8 +419,6 @@ impl BackendRuntime {
         if let Some(mut child) = self.child.take() {
             eprintln!("[Kosha] Stopping Kosha Core.");
 
-            // Force-terminate the managed development process and
-            // wait for it so it is reaped by the operating system.
             if child.try_wait().ok().flatten().is_none() {
                 let _ = child.kill();
             }
@@ -418,7 +439,6 @@ fn send_core_json_request(
     session_token: &str,
     path: &str,
 ) -> Result<CoreApiResponse, String> {
-    // This bridge intentionally exposes only fixed Core endpoints.
     if !matches!(path, "/ai/runtime" | "/ai/models") {
         return Err("Core API endpoint is not permitted.".to_string());
     }
