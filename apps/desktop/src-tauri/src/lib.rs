@@ -1,5 +1,6 @@
 mod backend;
 mod configuration;
+mod conversation_api;
 mod conversation_stream;
 mod instance;
 
@@ -22,6 +23,37 @@ fn get_ai_models(
     state: tauri::State<'_, backend::BackendState>,
 ) -> Result<backend::CoreApiResponse, String> {
     state.get_ai_models()
+}
+
+#[tauri::command]
+fn list_conversations(
+    state: tauri::State<'_, backend::BackendState>,
+) -> Result<backend::CoreApiResponse, String> {
+    conversation_api::list_conversations(&state)
+}
+
+#[tauri::command]
+fn create_conversation(
+    state: tauri::State<'_, backend::BackendState>,
+) -> Result<backend::CoreApiResponse, String> {
+    conversation_api::create_conversation(&state)
+}
+
+#[tauri::command]
+fn list_conversation_messages(
+    conversation_id: String,
+    state: tauri::State<'_, backend::BackendState>,
+) -> Result<backend::CoreApiResponse, String> {
+    conversation_api::list_conversation_messages(&state, &conversation_id)
+}
+
+#[tauri::command]
+fn rename_conversation(
+    conversation_id: String,
+    title: String,
+    state: tauri::State<'_, backend::BackendState>,
+) -> Result<backend::CoreApiResponse, String> {
+    conversation_api::rename_conversation(&state, &conversation_id, &title)
 }
 
 #[tauri::command]
@@ -81,13 +113,11 @@ fn set_theme(
 pub fn run() {
     let app = tauri::Builder::default()
         .setup(|app| {
-            // Resolve the operating-system-managed local data location.
             let data_dir = app
                 .path()
                 .app_local_data_dir()
                 .map_err(std::io::Error::other)?;
 
-            // Initialize or restore the personal instance first.
             let instance =
                 instance::InstanceContext::initialize(data_dir).map_err(std::io::Error::other)?;
 
@@ -100,7 +130,6 @@ pub fn run() {
 
             app.manage(instance);
 
-            // Load personal configuration before starting Kosha Core.
             let config_dir = app
                 .state::<instance::InstanceContext>()
                 .data_dir()
@@ -113,17 +142,14 @@ pub fn run() {
 
             eprintln!("[Kosha] Personal configuration loaded.");
 
-            // Create the stream manager before starting the Core process.
             app.manage(conversation_stream::ConversationStreamManager::default());
 
-            // Keep application data inside this installation's private directory.
             let database_path = app
                 .state::<instance::InstanceContext>()
                 .data_dir()
                 .join("database")
                 .join("kosha.sqlite3");
 
-            // Start the managed intelligence engine with its private database path.
             let backend = backend::BackendState::new(database_path);
 
             app.manage(backend.clone());
@@ -136,6 +162,10 @@ pub fn run() {
             core_status,
             get_ai_runtime,
             get_ai_models,
+            list_conversations,
+            create_conversation,
+            list_conversation_messages,
+            rename_conversation,
             start_conversation_stream,
             cancel_conversation_stream,
             instance_info,
