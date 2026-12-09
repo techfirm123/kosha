@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Protocol
 
 
@@ -14,8 +16,39 @@ class AIProviderUnavailableError(AIProviderError):
     """Raised when an AI provider cannot be reached."""
 
 
+class AIProviderTimeoutError(AIProviderError):
+    """Raised when an AI generation request exceeds its timeout."""
+
+
 class AIProviderResponseError(AIProviderError):
     """Raised when an AI provider returns an invalid response."""
+
+
+class ChatRole(StrEnum):
+    """Provider-independent chat message roles."""
+
+    SYSTEM = "system"
+    USER = "user"
+    ASSISTANT = "assistant"
+    TOOL = "tool"
+
+
+@dataclass(frozen=True, slots=True)
+class ChatMessage:
+    """A single message supplied to a chat completion request."""
+
+    role: ChatRole
+    content: str
+
+
+@dataclass(frozen=True, slots=True)
+class ChatChunk:
+    """A provider-independent piece of a streamed assistant response."""
+
+    content: str
+    done: bool = False
+    model: str | None = None
+    done_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +77,13 @@ class AIProvider(Protocol):
 
     async def list_models(self) -> tuple[ModelInfo, ...]:
         """Return locally available models."""
+
+    async def stream_chat(
+        self,
+        model: str,
+        messages: Sequence[ChatMessage],
+    ) -> AsyncIterator[ChatChunk]:
+        """Stream a chat completion from the selected model."""
 
     async def aclose(self) -> None:
         """Release provider resources."""
