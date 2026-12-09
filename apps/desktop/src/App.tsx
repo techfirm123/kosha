@@ -1,12 +1,8 @@
-import {
-  useEffect,
-  useState,
-  type FormEvent,
-  type KeyboardEvent,
-  type ReactNode,
-} from "react";
+
+import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AiRuntimePanel } from "./AiRuntimePanel";
+import { ConversationWorkspace } from "./ConversationWorkspace";
 import "./App.css";
 
 type ThemePreference = "system" | "dark" | "light";
@@ -129,30 +125,6 @@ const navigationGroups: {
   },
 ];
 
-const quickActions = [
-  {
-    icon: "sparkles" as const,
-    title: "Explore an idea",
-    description: "Think through something new.",
-    prompt:
-      "Help me explore an idea. Ask me questions and help me develop it.",
-  },
-  {
-    icon: "book" as const,
-    title: "Understand something",
-    description: "Learn about a complex topic.",
-    prompt:
-      "Help me understand a complex topic. Explain it clearly and progressively.",
-  },
-  {
-    icon: "compass" as const,
-    title: "Think through a decision",
-    description: "Compare options and trade-offs.",
-    prompt:
-      "Help me think through an important decision, including its options and trade-offs.",
-  },
-];
-
 const iconPaths: Record<IconName, ReactNode> = {
   layers: (
     <>
@@ -239,7 +211,7 @@ const iconPaths: Record<IconName, ReactNode> = {
   sun: (
     <>
       <circle cx="12" cy="12" r="4" />
-      <path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.65 17.65l1.42 1.42M2 12h2M20 12h2M4.93 19.07l-1.42 1.42M17.65 6.35l1.42-1.42" />
+      <path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.65 17.65l1.42 1.42M2 12h2M20 12h2M4.93 19.07l-1.42 1.42M17.65 6.35l-1.42-1.42" />
     </>
   ),
 
@@ -281,8 +253,7 @@ function Icon({
 
 function App() {
   const [activeId, setActiveId] = useState("desk");
-  const [draft, setDraft] = useState("");
-  const [notice, setNotice] = useState("");
+  const [workspaceKey, setWorkspaceKey] = useState(0);
 
   const [coreStatus, setCoreStatus] = useState<CoreStatus>({
     state: "starting",
@@ -303,9 +274,23 @@ function App() {
 
   const [isSavingTheme, setIsSavingTheme] = useState(false);
 
-  // --------------------------------------------------
-  // Kosha Core status
-  // --------------------------------------------------
+  const allNavigationItems = navigationGroups.flatMap(
+    (group) => group.items,
+  );
+
+  const activeItem =
+    allNavigationItems.find((item) => item.id === activeId) ??
+    ({
+      id: "settings",
+      label: "Settings",
+      icon: "settings",
+      description: "Configure your personal Kosha environment.",
+    } satisfies NavItem);
+
+  const isConversationWorkspace =
+    activeId === "desk" || activeId === "conversations";
+
+  const isSettingsPage = activeId === "settings";
 
   useEffect(() => {
     let active = true;
@@ -340,10 +325,6 @@ function App() {
     };
   }, []);
 
-  // --------------------------------------------------
-  // Load personal configuration
-  // --------------------------------------------------
-
   useEffect(() => {
     let active = true;
 
@@ -376,10 +357,6 @@ function App() {
     };
   }, []);
 
-  // --------------------------------------------------
-  // Resolve appearance theme
-  // --------------------------------------------------
-
   useEffect(() => {
     const media = window.matchMedia(
       "(prefers-color-scheme: dark)",
@@ -401,30 +378,6 @@ function App() {
       media.removeEventListener("change", applyTheme);
     };
   }, [themePreference]);
-
-  // --------------------------------------------------
-  // Navigation
-  // --------------------------------------------------
-
-  const allNavigationItems = navigationGroups.flatMap(
-    (group) => group.items,
-  );
-
-  const activeItem =
-    allNavigationItems.find((item) => item.id === activeId) ??
-    ({
-      id: "settings",
-      label: "Settings",
-      icon: "settings",
-      description: "Configure your personal Kosha environment.",
-    } satisfies NavItem);
-
-  const isIntelligenceDesk = activeId === "desk";
-  const isSettingsPage = activeId === "settings";
-
-  // --------------------------------------------------
-  // Derived status
-  // --------------------------------------------------
 
   const coreLabel =
     coreStatus.state === "ready"
@@ -448,18 +401,13 @@ function App() {
         ? "Saving appearance preference..."
         : "Changes are saved automatically to this Kosha installation.");
 
-  // --------------------------------------------------
-  // Event handlers
-  // --------------------------------------------------
-
   function selectNavigation(id: string) {
     setActiveId(id);
-    setNotice("");
   }
 
-  function choosePrompt(prompt: string) {
-    setDraft(prompt);
-    setNotice("");
+  function startNewConversation() {
+    setWorkspaceKey((current) => current + 1);
+    setActiveId("desk");
   }
 
   async function changeTheme(theme: ThemePreference) {
@@ -491,38 +439,6 @@ function App() {
     }
   }
 
-  function submitPrompt(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-
-    if (!draft.trim()) {
-      return;
-    }
-
-    if (coreStatus.state !== "ready") {
-      setNotice(
-        "Kosha Core is not ready. Your message has not been sent.",
-      );
-      return;
-    }
-
-    setNotice(
-      "Kosha Core is connected, but conversational inference has not been implemented yet. Your message has not been sent.",
-    );
-  }
-
-  function handleComposerKeyDown(
-    event: KeyboardEvent<HTMLTextAreaElement>,
-  ) {
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      event.currentTarget.form?.requestSubmit();
-    }
-  }
-
-  // --------------------------------------------------
-  // Render
-  // --------------------------------------------------
-
   return (
     <div className="app-shell" data-theme={resolvedTheme}>
       <aside className="sidebar">
@@ -542,7 +458,7 @@ function App() {
         <button
           type="button"
           className="new-conversation-button"
-          onClick={() => selectNavigation("desk")}
+          onClick={startNewConversation}
         >
           <Icon name="plus" size={17} />
           <span>New conversation</span>
@@ -650,165 +566,19 @@ function App() {
         </header>
 
         <div className="content-area">
-          {isIntelligenceDesk ? (
-            <section className="desk-content">
-              <div className="welcome-section">
-                <div className="eyebrow">
-                  <span className="eyebrow-line" />
-                  YOUR PERSONAL INTELLIGENCE
-                </div>
+          <div
+            className="conversation-workspace-host"
+            hidden={!isConversationWorkspace}
+            aria-hidden={!isConversationWorkspace}
+          >
+            <ConversationWorkspace
+              key={workspaceKey}
+              coreReady={coreStatus.state === "ready"}
+              onOpenSettings={() => selectNavigation("settings")}
+            />
+          </div>
 
-                <h1>
-                  A clearer space
-                  <br />
-                  <span>to think.</span>
-                </h1>
-
-                <p className="welcome-description">
-                  Bring your questions, ideas and ambitions.
-                  <br className="desktop-break" />
-                  Let's work through them together.
-                </p>
-              </div>
-
-              <section
-                className="composer-section"
-                aria-label="Start a conversation"
-              >
-                <form className="composer" onSubmit={submitPrompt}>
-                  <textarea
-                    value={draft}
-                    onChange={(event) => {
-                      setDraft(event.currentTarget.value);
-                      setNotice("");
-                    }}
-                    onKeyDown={handleComposerKeyDown}
-                    placeholder="What would you like to think through?"
-                    rows={3}
-                    aria-label="Message Kosha"
-                  />
-
-                  <div className="composer-footer">
-                    <div className="composer-context">
-                      <span className="context-icon">
-                        <Icon name="lock" size={13} />
-                      </span>
-
-                      <span>Personal context</span>
-                      <span className="context-separator">·</span>
-                      <span className="local-label">Local-first</span>
-                    </div>
-
-                    <div className="composer-actions">
-                      <span className="keyboard-hint">
-                        <kbd>↵</kbd> to send
-                      </span>
-
-                      <button
-                        type="submit"
-                        className="send-button"
-                        disabled={!draft.trim()}
-                        aria-label="Send message"
-                        title="Send message"
-                      >
-                        <Icon name="arrow-up" size={19} />
-                      </button>
-                    </div>
-                  </div>
-                </form>
-
-                {notice && (
-                  <div className="notice" role="status">
-                    <span className="notice-dot" />
-                    <span>{notice}</span>
-                  </div>
-                )}
-              </section>
-
-              <section className="quick-start-section">
-                <div className="section-heading">
-                  <span className="section-title">
-                    A few ways to begin
-                  </span>
-
-                  <span className="section-subtitle">
-                    Start with what is on your mind
-                  </span>
-                </div>
-
-                <div className="quick-action-grid">
-                  {quickActions.map((action) => (
-                    <button
-                      type="button"
-                      className="quick-action"
-                      key={action.title}
-                      onClick={() => choosePrompt(action.prompt)}
-                    >
-                      <span className="quick-action-icon">
-                        <Icon name={action.icon} size={19} />
-                      </span>
-
-                      <span className="quick-action-copy">
-                        <span className="quick-action-title">
-                          {action.title}
-                        </span>
-
-                        <span className="quick-action-description">
-                          {action.description}
-                        </span>
-                      </span>
-
-                      <span className="quick-action-arrow">
-                        <Icon name="arrow-right" size={16} />
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </section>
-
-              <section className="principles-section">
-                <div className="principle-card">
-                  <span className="principle-icon">
-                    <Icon name="lock" size={17} />
-                  </span>
-
-                  <div>
-                    <span className="principle-title">
-                      Private by design
-                    </span>
-
-                    <span className="principle-description">
-                      Your environment, your information, your control.
-                    </span>
-                  </div>
-                </div>
-
-                <div className="principle-card">
-                  <span className="principle-icon">
-                    <Icon name="layers" size={17} />
-                  </span>
-
-                  <div>
-                    <span className="principle-title">
-                      One connected workspace
-                    </span>
-
-                    <span className="principle-description">
-                      Knowledge, projects and intelligence in one place.
-                    </span>
-                  </div>
-                </div>
-              </section>
-
-              <footer className="desk-footer">
-                <span>KOSHA</span>
-                <span className="footer-separator">·</span>
-                <span>
-                  YOUR KNOWLEDGE. YOUR INTELLIGENCE. YOUR SPACE.
-                </span>
-              </footer>
-            </section>
-          ) : isSettingsPage ? (
+          {isSettingsPage ? (
             <section className="settings-page">
               <div className="settings-heading">
                 <div className="eyebrow">
@@ -997,7 +767,7 @@ function App() {
                 </div>
               </div>
             </section>
-          ) : (
+          ) : !isConversationWorkspace ? (
             <section className="placeholder-page">
               <div className="placeholder-icon">
                 <Icon name={activeItem.icon} size={27} />
@@ -1040,7 +810,7 @@ function App() {
                 <Icon name="arrow-right" size={16} />
               </button>
             </section>
-          )}
+          ) : null}
         </div>
       </main>
     </div>
