@@ -1,9 +1,19 @@
-"""Conversation lifecycle and message retrieval endpoints."""
+"""Conversation lifecycle, message retrieval and chat streaming endpoints."""
+
+import json
+from collections.abc import AsyncIterator
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from kosha_core.ai.providers.base import AIProvider
+from kosha_core.conversations.chat import (
+    MAX_CHAT_INPUT_CHARACTERS,
+    ConversationChatService,
+)
 from kosha_core.conversations.errors import (
+    ConversationArchivedError,
     ConversationNotFoundError,
     ConversationValidationError,
 )
@@ -58,6 +68,33 @@ class RenameConversationRequest(BaseModel):
 
         if not normalized:
             raise ValueError("Conversation title must not be empty.")
+
+        return normalized
+
+
+class SendConversationMessageRequest(BaseModel):
+    """Request body for a user message and streamed assistant response."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    content: str = Field(min_length=1, max_length=MAX_CHAT_INPUT_CHARACTERS)
+    model: str = Field(min_length=1, max_length=160)
+
+    @field_validator("content")
+    @classmethod
+    def validate_content(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Message content must not be empty.")
+
+        return value
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, value: str) -> str:
+        normalized = value.strip()
+
+        if not normalized:
+            raise ValueError("A model must be selected.")
 
         return normalized
 
@@ -127,11 +164,36 @@ def _get_service(request: Request) -> ConversationService:
     return ConversationService(ConversationRepository(database))
 
 
+def _get_provider(request: Request) -> AIProvider:
+    provider = getattr(request.app.state, "ai_provider", None)
+
+    if provider is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "ai_provider_unavailable",
+                "message": "The AI provider is not initialized.",
+            },
+        )
+
+    return provider
+
+
 def _raise_conversation_not_found(error: ConversationNotFoundError) -> None:
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
         detail={
             "code": "conversation_not_found",
+            "message": str(error),
+        },
+    ) from error
+
+
+def _raise_conversation_archived(error: ConversationArchivedError) -> None:
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={
+            "code": "conversation_archived",
             "message": str(error),
         },
     ) from error
@@ -145,6 +207,26 @@ def _raise_validation_error(error: ConversationValidationError) -> None:
             "message": str(error),
         },
     ) from error
+
+
+def _encode_stream_event(event: dict[str, object]) -> str:
+    """Encode one NDJSON event without escaping Unicode characters."""
+
+    return (
+        json.dumps(
+            event,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        + "\n"
+    )
+
+
+async def _encode_stream(
+    events: AsyncIterator[dict[str, object]],
+) -> AsyncIterator[str]:
+    async for event in events:
+        yield _encode_stream_event(event)
 
 
 @router.get(
@@ -196,6 +278,45 @@ def create_conversation(
         return service.create(title)
     except ConversationValidationError as error:
         _raise_validation_error(error)
+
+
+@router.post(
+    "/{conversation_id}/messages/stream",
+    response_model=None,
+)
+async def stream_conversation_message(
+    conversation_id: str,
+    payload: SendConversationMessageRequest,
+    request: Request,
+) -> StreamingResponse:
+    """Persist a user message and stream the assistant response as NDJSON."""
+
+    conversations = _get_service(request)
+    provider = _get_provider(request)
+    chat_service = ConversationChatService(conversations, provider)
+
+    try:
+        turn = await chat_service.prepare_turn(
+            conversation_id,
+            content=payload.content,
+            model=payload.model,
+        )
+    except ConversationNotFoundError as error:
+        _raise_conversation_not_found(error)
+    except ConversationArchivedError as error:
+        _raise_conversation_archived(error)
+    except ConversationValidationError as error:
+        _raise_validation_error(error)
+
+    return StreamingResponse(
+        _encode_stream(chat_service.stream_turn(turn)),
+        media_type="application/x-ndjson",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get(
