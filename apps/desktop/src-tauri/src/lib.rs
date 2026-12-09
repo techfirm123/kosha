@@ -1,5 +1,6 @@
 mod backend;
 mod configuration;
+mod conversation_stream;
 mod instance;
 
 use tauri::{Manager, RunEvent};
@@ -21,6 +22,39 @@ fn get_ai_models(
     state: tauri::State<'_, backend::BackendState>,
 ) -> Result<backend::CoreApiResponse, String> {
     state.get_ai_models()
+}
+
+#[tauri::command]
+fn start_conversation_stream(
+    request_id: String,
+    conversation_id: String,
+    content: String,
+    model: String,
+    app_handle: tauri::AppHandle,
+    backend: tauri::State<'_, backend::BackendState>,
+    streams: tauri::State<'_, conversation_stream::ConversationStreamManager>,
+) -> Result<String, String> {
+    let (port, session_token) = backend.core_connection()?;
+
+    streams.start(
+        app_handle,
+        port,
+        session_token,
+        conversation_stream::ConversationStreamInput {
+            request_id,
+            conversation_id,
+            content,
+            model,
+        },
+    )
+}
+
+#[tauri::command]
+fn cancel_conversation_stream(
+    request_id: String,
+    streams: tauri::State<'_, conversation_stream::ConversationStreamManager>,
+) -> Result<(), String> {
+    streams.cancel(&request_id)
 }
 
 #[tauri::command]
@@ -79,6 +113,9 @@ pub fn run() {
 
             eprintln!("[Kosha] Personal configuration loaded.");
 
+            // Create the stream manager before starting the Core process.
+            app.manage(conversation_stream::ConversationStreamManager::default());
+
             // Keep application data inside this installation's private directory.
             let database_path = app
                 .state::<instance::InstanceContext>()
@@ -99,6 +136,8 @@ pub fn run() {
             core_status,
             get_ai_runtime,
             get_ai_models,
+            start_conversation_stream,
+            cancel_conversation_stream,
             instance_info,
             get_configuration,
             set_theme
@@ -108,6 +147,12 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
+            if let Some(streams) =
+                app_handle.try_state::<conversation_stream::ConversationStreamManager>()
+            {
+                streams.shutdown();
+            }
+
             if let Some(state) = app_handle.try_state::<backend::BackendState>() {
                 state.shutdown();
             }
