@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -58,21 +59,13 @@ def test_database_uses_expected_sqlite_pragmas(tmp_path: Path) -> None:
     database.initialize()
 
     with database.connection() as connection:
-        journal_mode = connection.execute(
-            "PRAGMA journal_mode"
-        ).fetchone()[0]
+        journal_mode = connection.execute("PRAGMA journal_mode").fetchone()[0]
 
-        foreign_keys = connection.execute(
-            "PRAGMA foreign_keys"
-        ).fetchone()[0]
+        foreign_keys = connection.execute("PRAGMA foreign_keys").fetchone()[0]
 
-        busy_timeout = connection.execute(
-            "PRAGMA busy_timeout"
-        ).fetchone()[0]
+        busy_timeout = connection.execute("PRAGMA busy_timeout").fetchone()[0]
 
-        synchronous = connection.execute(
-            "PRAGMA synchronous"
-        ).fetchone()[0]
+        synchronous = connection.execute("PRAGMA synchronous").fetchone()[0]
 
     assert journal_mode.lower() == "wal"
     assert foreign_keys == 1
@@ -84,14 +77,35 @@ def test_migrations_are_idempotent_across_restarts(tmp_path: Path) -> None:
     database = Database(tmp_path / "database" / "kosha.sqlite3")
 
     database.initialize()
+
+    with database.connection() as connection:
+        initial_history = [
+            tuple(row)
+            for row in connection.execute(
+                """
+                SELECT version, name, checksum, applied_at
+                FROM schema_migrations
+                ORDER BY version
+                """
+            ).fetchall()
+        ]
+
     database.initialize()
 
     with database.connection() as connection:
-        count = connection.execute(
-            "SELECT COUNT(*) FROM schema_migrations"
-        ).fetchone()[0]
+        final_history = [
+            tuple(row)
+            for row in connection.execute(
+                """
+                SELECT version, name, checksum, applied_at
+                FROM schema_migrations
+                ORDER BY version
+                """
+            ).fetchall()
+        ]
 
-    assert count == 1
+    assert initial_history
+    assert final_history == initial_history
 
 
 def test_applied_migration_checksum_cannot_change(tmp_path: Path) -> None:
@@ -204,7 +218,7 @@ def test_failed_migration_rolls_back_its_schema_changes(
     with pytest.raises(DatabaseError, match="migration 0001"):
         database.initialize()
 
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection:
         table = connection.execute(
             """
             SELECT name
@@ -214,9 +228,7 @@ def test_failed_migration_rolls_back_its_schema_changes(
             """
         ).fetchone()
 
-        applied_count = connection.execute(
-            "SELECT COUNT(*) FROM schema_migrations"
-        ).fetchone()[0]
+        applied_count = connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0]
 
     assert table is None
     assert applied_count == 0
@@ -269,7 +281,7 @@ def test_database_rejects_symbolic_link_database_file(
 
     external_database = tmp_path / "external.sqlite3"
 
-    with sqlite3.connect(external_database) as connection:
+    with closing(sqlite3.connect(external_database)) as connection:
         connection.execute("CREATE TABLE external_data (id INTEGER)")
 
     database_path = database_dir / "kosha.sqlite3"
