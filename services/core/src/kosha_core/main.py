@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, Response
 from kosha_core import __version__
 from kosha_core.ai.providers.ollama import OllamaProvider
 from kosha_core.api.routes.ai_runtime import router as ai_runtime_router
+from kosha_core.api.routes.conversations import router as conversations_router
 from kosha_core.api.routes.developer_intelligence import (
     router as developer_intelligence_router,
 )
@@ -111,7 +112,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
                 status_code=503,
                 content={
                     "error": "session_not_configured",
-                    "message": "Kosha Core session authentication is not configured.",
+                    "message": ("Kosha Core session authentication is not configured."),
                 },
             )
 
@@ -134,6 +135,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
     )
     application.include_router(ai_runtime_router)
     application.include_router(developer_intelligence_router)
+    application.include_router(conversations_router)
 
     return application
 
