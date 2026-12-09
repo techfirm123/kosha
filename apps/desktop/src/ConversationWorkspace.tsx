@@ -1,4 +1,3 @@
-
 import {
     useEffect,
     useRef,
@@ -8,6 +7,7 @@ import {
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { MarkdownMessage } from "./MarkdownMessage";
 import "./ConversationWorkspace.css";
 
 type CoreApiResponse<T> = {
@@ -996,11 +996,12 @@ export function ConversationWorkspace({
                                             </div>
 
                                             <div className="message-content">
-                                                {message.content ||
-                                                    (message.status === "streaming" ||
-                                                        message.status === "pending"
-                                                        ? "Thinking..."
-                                                        : "")}
+                                                {message.content ? (
+                                                    <MarkdownMessage content={message.content} />
+                                                ) : message.status === "streaming" ||
+                                                  message.status === "pending" ? (
+                                                    "Thinking..."
+                                                ) : null}
                                             </div>
 
                                             {message.status === "failed" && (
