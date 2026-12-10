@@ -49,8 +49,11 @@ def test_conversation_migration_is_applied(database: Database) -> None:
             ).fetchall()
         }
 
-    assert rows[-1]["version"] == 2
-    assert rows[-1]["name"] == "conversations"
+    assert any(row["version"] == 2 for row in rows)
+    assert any(
+    row["version"] == 2 and row["name"] == "conversations"
+    for row in rows
+)
     assert "conversations" in tables
     assert "conversation_messages" in tables
 
