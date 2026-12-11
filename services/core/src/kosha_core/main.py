@@ -16,14 +16,23 @@ from kosha_core.api.routes.conversations import router as conversations_router
 from kosha_core.api.routes.developer_intelligence import (
     router as developer_intelligence_router,
 )
+from kosha_core.api.routes.documents import router as documents_router
 from kosha_core.api.routes.health import router as health_router
 from kosha_core.config import Settings
 from kosha_core.developer_intelligence.repository.service import (
     RepositoryIntakeService,
 )
+from kosha_core.documents.import_service import DocumentImportService
+from kosha_core.documents.storage import (
+    DEFAULT_MAX_DOCUMENT_SIZE_BYTES,
+    DocumentStorage,
+)
 from kosha_core.lifecycle import record_core_start
 from kosha_core.persistence.database import Database
-from kosha_core.persistence.repositories import AppMetadataRepository
+from kosha_core.persistence.repositories import (
+    AppMetadataRepository,
+    DocumentRepository,
+)
 
 logger = logging.getLogger("kosha_core")
 
@@ -45,6 +54,9 @@ def create_app(config: Settings | None = None) -> FastAPI:
 
         application.state.ai_provider = provider
         application.state.database = None
+        application.state.document_storage = None
+        application.state.document_repository = None
+        application.state.document_import_service = None
 
         try:
             database: Database | None = None
@@ -73,12 +85,33 @@ def create_app(config: Settings | None = None) -> FastAPI:
 
                 logger.info("Kosha Core lifecycle metadata recorded.")
 
+                document_storage_root = database.path.parent.parent / "documents"
+
+                document_storage = DocumentStorage(
+                    document_storage_root,
+                    max_document_size_bytes=DEFAULT_MAX_DOCUMENT_SIZE_BYTES,
+                )
+                document_repository = DocumentRepository(database)
+                document_import_service = DocumentImportService(
+                    document_repository,
+                    document_storage,
+                )
+
+                application.state.document_storage = document_storage
+                application.state.document_repository = document_repository
+                application.state.document_import_service = document_import_service
+
+                logger.info("Kosha document services initialized.")
+
             application.state.database = database
 
             yield
 
         finally:
             application.state.database = None
+            application.state.document_storage = None
+            application.state.document_repository = None
+            application.state.document_import_service = None
             application.state.ai_provider = None
             await provider.aclose()
 
@@ -135,6 +168,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
     application.include_router(ai_runtime_router)
     application.include_router(developer_intelligence_router)
     application.include_router(conversations_router)
+    application.include_router(documents_router)
 
     return application
 
