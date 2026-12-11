@@ -20,7 +20,7 @@ class DocumentExtractionRecord(BaseModel):
     )
 
     document_id: UUID
-    extractor_name: Literal["plain_text", "markdown", "pdf"]
+    extractor_name: Literal["plain_text", "markdown", "pdf", "docx"]
     extractor_version: str = Field(min_length=1, max_length=32)
     encoding: Literal["utf-8"] = "utf-8"
     content_storage_key: str = Field(min_length=1, max_length=128)
