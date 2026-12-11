@@ -22,7 +22,9 @@ from kosha_core.config import Settings
 from kosha_core.developer_intelligence.repository.service import (
     RepositoryIntakeService,
 )
+from kosha_core.documents.extraction_service import DocumentExtractionCoordinator
 from kosha_core.documents.import_service import DocumentImportService
+from kosha_core.documents.pdf_extraction import PdfTextExtractionService
 from kosha_core.documents.storage import (
     DEFAULT_MAX_DOCUMENT_SIZE_BYTES,
     DocumentStorage,
@@ -64,6 +66,8 @@ def create_app(config: Settings | None = None) -> FastAPI:
         application.state.document_repository = None
         application.state.document_extraction_repository = None
         application.state.document_text_extraction_service = None
+        application.state.document_pdf_extraction_service = None
+        application.state.document_extraction_service = None
         application.state.document_import_service = None
 
         try:
@@ -115,10 +119,22 @@ def create_app(config: Settings | None = None) -> FastAPI:
                     text_storage=document_text_storage,
                 )
 
+                document_pdf_extraction_service = PdfTextExtractionService(
+                    documents=document_repository,
+                    extractions=document_extraction_repository,
+                    document_storage=document_storage,
+                    text_storage=document_text_storage,
+                )
+
+                document_extraction_service = DocumentExtractionCoordinator(
+                    text_extractor=document_text_extraction_service,
+                    pdf_extractor=document_pdf_extraction_service,
+                )
+
                 document_import_service = DocumentImportService(
                     document_repository,
                     document_storage,
-                    post_import_processor=document_text_extraction_service.process,
+                    post_import_processor=document_extraction_service.process,
                 )
 
                 application.state.database = database
@@ -129,34 +145,36 @@ def create_app(config: Settings | None = None) -> FastAPI:
                 application.state.document_text_extraction_service = (
                     document_text_extraction_service
                 )
+                application.state.document_pdf_extraction_service = document_pdf_extraction_service
+                application.state.document_extraction_service = document_extraction_service
                 application.state.document_import_service = document_import_service
 
                 logger.info("Kosha document services initialized.")
 
-                # Recover text documents imported before this extraction
-                # capability was installed, as well as interrupted processing.
+                # Recover documents imported before their format-specific
+                # extractor was installed, including interrupted processing.
                 try:
                     processed_documents = await asyncio.to_thread(
-                        document_text_extraction_service.process_pending,
+                        document_extraction_service.process_pending,
                     )
 
                     ready_count = sum(
                         document.status.value == "ready" for document in processed_documents
                     )
+
                     failed_count = sum(
                         document.status.value == "failed" for document in processed_documents
                     )
 
                     logger.info(
-                        "Document text recovery completed: %s ready, %s failed.",
+                        "Document extraction recovery completed: %s ready, %s failed.",
                         ready_count,
                         failed_count,
                     )
 
                 except Exception:
-                    # A recoverable document-processing failure must not
-                    # prevent the local Core from starting.
-                    logger.exception("Could not complete pending document text extraction.")
+                    # Document processing failures must not prevent Core startup.
+                    logger.exception("Could not complete pending document extraction.")
 
             yield
 
@@ -167,6 +185,8 @@ def create_app(config: Settings | None = None) -> FastAPI:
             application.state.document_repository = None
             application.state.document_extraction_repository = None
             application.state.document_text_extraction_service = None
+            application.state.document_pdf_extraction_service = None
+            application.state.document_extraction_service = None
             application.state.document_import_service = None
             application.state.ai_provider = None
             await provider.aclose()

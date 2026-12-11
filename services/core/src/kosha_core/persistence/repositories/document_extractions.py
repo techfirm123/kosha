@@ -20,6 +20,7 @@ EXTRACTION_SELECT = """
         content_sha256,
         character_count,
         word_count,
+        page_count,
         extracted_at
     FROM document_extractions
 """
@@ -67,9 +68,10 @@ class DocumentExtractionRepository:
                         content_sha256,
                         character_count,
                         word_count,
+                        page_count,
                         extracted_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(document_id) DO UPDATE SET
                         extractor_name = excluded.extractor_name,
                         extractor_version = excluded.extractor_version,
@@ -78,6 +80,7 @@ class DocumentExtractionRepository:
                         content_sha256 = excluded.content_sha256,
                         character_count = excluded.character_count,
                         word_count = excluded.word_count,
+                        page_count = excluded.page_count,
                         extracted_at = excluded.extracted_at
                     """,
                     (
@@ -89,6 +92,7 @@ class DocumentExtractionRepository:
                         extraction.content_sha256,
                         extraction.character_count,
                         extraction.word_count,
+                        extraction.page_count,
                         extraction.extracted_at,
                     ),
                 )
