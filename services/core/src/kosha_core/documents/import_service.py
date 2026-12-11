@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -14,21 +15,30 @@ from kosha_core.documents.models import DocumentRecord, DocumentStatus
 from kosha_core.documents.storage import DocumentStorage
 from kosha_core.persistence.repositories.documents import DocumentRepository
 
+DocumentPostImportProcessor = Callable[[DocumentRecord], DocumentRecord]
+
 
 class DocumentImportService:
     """Coordinates managed file storage and document metadata persistence.
 
     The service stores document bytes before creating the metadata record.
     If metadata persistence fails, the newly stored object is removed.
+
+    An optional post-import processor can perform local processing after
+    the import is safely persisted. Processing failures do not remove the
+    original managed document.
     """
 
     def __init__(
         self,
         repository: DocumentRepository,
         storage: DocumentStorage,
+        *,
+        post_import_processor: DocumentPostImportProcessor | None = None,
     ) -> None:
         self._repository = repository
         self._storage = storage
+        self._post_import_processor = post_import_processor
 
     def import_file(self, source_path: Path) -> DocumentRecord:
         """Import one supported local file into the document library."""
@@ -61,11 +71,18 @@ class DocumentImportService:
                 processed_at=None,
             )
 
-            return self._repository.create(record)
+            created = self._repository.create(record)
 
         except Exception:
             self._remove_stored_object(stored_document.storage_key)
             raise
+
+        # This runs after metadata persistence. A processing failure must
+        # never delete the already-imported source document.
+        if self._post_import_processor is not None:
+            return self._post_import_processor(created)
+
+        return created
 
     def _remove_stored_object(self, storage_key: str) -> None:
         """Remove a newly stored object after an unsuccessful import."""

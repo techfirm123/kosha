@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -64,7 +65,7 @@ def test_list_documents_returns_empty_library(
     }
 
 
-def test_import_document_persists_metadata_and_content(
+def test_import_document_persists_metadata_content_and_extraction(
     application,
     client: TestClient,
 ) -> None:
@@ -86,17 +87,27 @@ def test_import_document_persists_metadata_and_content(
     assert document["media_type"] == "text/plain"
     assert document["size_bytes"] == len(content)
     assert len(document["sha256"]) == 64
-    assert document["status"] == "imported"
+    assert document["status"] == "ready"
     assert document["error_code"] is None
-    assert document["processed_at"] is None
+    assert document["processed_at"] is not None
 
     managed_file = application.state.document_storage.root / document["storage_key"]
 
     assert managed_file.read_bytes() == content
     assert len(managed_objects(application)) == 1
 
+    document_id = UUID(document["id"])
 
-def test_list_documents_returns_imported_document(
+    extraction, extracted_text = application.state.document_text_extraction_service.get_text(
+        document_id
+    )
+
+    assert extraction.document_id == document_id
+    assert extraction.extractor_name == "plain_text"
+    assert extracted_text == content.decode("utf-8")
+
+
+def test_list_documents_returns_processed_text_document(
     client: TestClient,
 ) -> None:
     imported = upload(
@@ -117,6 +128,7 @@ def test_list_documents_returns_imported_document(
     assert len(payload["items"]) == 1
     assert payload["items"][0]["id"] == imported.json()["id"]
     assert payload["items"][0]["original_filename"] == "notes.md"
+    assert payload["items"][0]["status"] == "ready"
 
 
 def test_list_documents_supports_pagination(
@@ -177,6 +189,8 @@ def test_import_rejects_duplicate_content(
     )
 
     assert first.status_code == 201
+    assert first.json()["status"] == "ready"
+
     assert duplicate.status_code == 409
     assert duplicate.json()["detail"]["code"] == "document_already_exists"
 
@@ -318,3 +332,4 @@ def test_document_endpoints_require_desktop_session(
 
     assert authorized_list.status_code == 200
     assert authorized_import.status_code == 201
+    assert authorized_import.json()["status"] == "ready"
