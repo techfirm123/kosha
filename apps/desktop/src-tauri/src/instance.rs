@@ -55,10 +55,6 @@ impl InstanceContext {
         Ok(Self { metadata, data_dir })
     }
 
-    pub fn metadata(&self) -> &InstanceMetadata {
-        &self.metadata
-    }
-
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
     }
@@ -241,11 +237,12 @@ mod tests {
         let data_dir = temporary.path().join("kosha");
 
         let context = InstanceContext::initialize(data_dir.clone()).unwrap();
+        let info = context.info();
 
         assert!(data_dir.join(METADATA_FILE).is_file());
         assert!(data_dir.join("config").is_dir());
-        assert!(!context.metadata().instance_id.is_nil());
-        assert_eq!(context.metadata().metadata_version, METADATA_VERSION);
+        assert!(!Uuid::parse_str(&info.instance_id).unwrap().is_nil());
+        assert_eq!(info.metadata_version, METADATA_VERSION);
     }
 
     #[test]
@@ -254,14 +251,16 @@ mod tests {
         let data_dir = temporary.path().join("kosha");
 
         let first = InstanceContext::initialize(data_dir.clone()).unwrap();
-
         let second = InstanceContext::initialize(data_dir).unwrap();
 
-        assert_eq!(first.metadata().instance_id, second.metadata().instance_id);
+        let first_info = first.info();
+        let second_info = second.info();
+
+        assert_eq!(first_info.instance_id, second_info.instance_id);
 
         assert_eq!(
-            first.metadata().created_at_unix_ms,
-            second.metadata().created_at_unix_ms
+            first_info.created_at_unix_ms,
+            second_info.created_at_unix_ms
         );
     }
 
