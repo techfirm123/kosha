@@ -22,6 +22,7 @@ from kosha_core.config import Settings
 from kosha_core.developer_intelligence.repository.service import (
     RepositoryIntakeService,
 )
+from kosha_core.documents.docx_extraction import DocxTextExtractionService
 from kosha_core.documents.extraction_service import DocumentExtractionCoordinator
 from kosha_core.documents.import_service import DocumentImportService
 from kosha_core.documents.pdf_extraction import PdfTextExtractionService
@@ -67,6 +68,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
         application.state.document_extraction_repository = None
         application.state.document_text_extraction_service = None
         application.state.document_pdf_extraction_service = None
+        application.state.document_docx_extraction_service = None
         application.state.document_extraction_service = None
         application.state.document_import_service = None
 
@@ -126,9 +128,17 @@ def create_app(config: Settings | None = None) -> FastAPI:
                     text_storage=document_text_storage,
                 )
 
+                document_docx_extraction_service = DocxTextExtractionService(
+                    documents=document_repository,
+                    extractions=document_extraction_repository,
+                    document_storage=document_storage,
+                    text_storage=document_text_storage,
+                )
+
                 document_extraction_service = DocumentExtractionCoordinator(
                     text_extractor=document_text_extraction_service,
                     pdf_extractor=document_pdf_extraction_service,
+                    docx_extractor=document_docx_extraction_service,
                 )
 
                 document_import_service = DocumentImportService(
@@ -146,6 +156,9 @@ def create_app(config: Settings | None = None) -> FastAPI:
                     document_text_extraction_service
                 )
                 application.state.document_pdf_extraction_service = document_pdf_extraction_service
+                application.state.document_docx_extraction_service = (
+                    document_docx_extraction_service
+                )
                 application.state.document_extraction_service = document_extraction_service
                 application.state.document_import_service = document_import_service
 
@@ -186,6 +199,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
             application.state.document_extraction_repository = None
             application.state.document_text_extraction_service = None
             application.state.document_pdf_extraction_service = None
+            application.state.document_docx_extraction_service = None
             application.state.document_extraction_service = None
             application.state.document_import_service = None
             application.state.ai_provider = None
