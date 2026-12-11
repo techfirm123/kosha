@@ -27,10 +27,15 @@ from kosha_core.documents.storage import (
     DEFAULT_MAX_DOCUMENT_SIZE_BYTES,
     DocumentStorage,
 )
+from kosha_core.documents.text_extraction import (
+    DocumentTextExtractionService,
+    DocumentTextStorage,
+)
 from kosha_core.lifecycle import record_core_start
 from kosha_core.persistence.database import Database
 from kosha_core.persistence.repositories import (
     AppMetadataRepository,
+    DocumentExtractionRepository,
     DocumentRepository,
 )
 
@@ -55,7 +60,10 @@ def create_app(config: Settings | None = None) -> FastAPI:
         application.state.ai_provider = provider
         application.state.database = None
         application.state.document_storage = None
+        application.state.document_text_storage = None
         application.state.document_repository = None
+        application.state.document_extraction_repository = None
+        application.state.document_text_extraction_service = None
         application.state.document_import_service = None
 
         try:
@@ -91,26 +99,74 @@ def create_app(config: Settings | None = None) -> FastAPI:
                     document_storage_root,
                     max_document_size_bytes=DEFAULT_MAX_DOCUMENT_SIZE_BYTES,
                 )
+
+                document_text_storage = DocumentTextStorage(
+                    document_storage_root,
+                    max_content_size_bytes=DEFAULT_MAX_DOCUMENT_SIZE_BYTES,
+                )
+
                 document_repository = DocumentRepository(database)
+                document_extraction_repository = DocumentExtractionRepository(database)
+
+                document_text_extraction_service = DocumentTextExtractionService(
+                    documents=document_repository,
+                    extractions=document_extraction_repository,
+                    document_storage=document_storage,
+                    text_storage=document_text_storage,
+                )
+
                 document_import_service = DocumentImportService(
                     document_repository,
                     document_storage,
+                    post_import_processor=document_text_extraction_service.process,
                 )
 
+                application.state.database = database
                 application.state.document_storage = document_storage
+                application.state.document_text_storage = document_text_storage
                 application.state.document_repository = document_repository
+                application.state.document_extraction_repository = document_extraction_repository
+                application.state.document_text_extraction_service = (
+                    document_text_extraction_service
+                )
                 application.state.document_import_service = document_import_service
 
                 logger.info("Kosha document services initialized.")
 
-            application.state.database = database
+                # Recover text documents imported before this extraction
+                # capability was installed, as well as interrupted processing.
+                try:
+                    processed_documents = await asyncio.to_thread(
+                        document_text_extraction_service.process_pending,
+                    )
+
+                    ready_count = sum(
+                        document.status.value == "ready" for document in processed_documents
+                    )
+                    failed_count = sum(
+                        document.status.value == "failed" for document in processed_documents
+                    )
+
+                    logger.info(
+                        "Document text recovery completed: %s ready, %s failed.",
+                        ready_count,
+                        failed_count,
+                    )
+
+                except Exception:
+                    # A recoverable document-processing failure must not
+                    # prevent the local Core from starting.
+                    logger.exception("Could not complete pending document text extraction.")
 
             yield
 
         finally:
             application.state.database = None
             application.state.document_storage = None
+            application.state.document_text_storage = None
             application.state.document_repository = None
+            application.state.document_extraction_repository = None
+            application.state.document_text_extraction_service = None
             application.state.document_import_service = None
             application.state.ai_provider = None
             await provider.aclose()
