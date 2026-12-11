@@ -2,6 +2,7 @@ mod backend;
 mod configuration;
 mod conversation_api;
 mod conversation_stream;
+mod document_api;
 mod instance;
 
 use tauri::{Manager, RunEvent};
@@ -90,6 +91,21 @@ fn cancel_conversation_stream(
 }
 
 #[tauri::command]
+fn list_documents(
+    state: tauri::State<'_, backend::BackendState>,
+) -> Result<backend::CoreApiResponse, String> {
+    document_api::list_documents(&state)
+}
+
+#[tauri::command]
+async fn import_document_from_picker(
+    app_handle: tauri::AppHandle,
+    state: tauri::State<'_, backend::BackendState>,
+) -> Result<Option<backend::CoreApiResponse>, String> {
+    document_api::pick_and_import_document(&app_handle, &state)
+}
+
+#[tauri::command]
 fn instance_info(state: tauri::State<'_, instance::InstanceContext>) -> instance::InstanceInfo {
     state.info()
 }
@@ -112,6 +128,7 @@ fn set_theme(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -168,6 +185,8 @@ pub fn run() {
             rename_conversation,
             start_conversation_stream,
             cancel_conversation_stream,
+            list_documents,
+            import_document_from_picker,
             instance_info,
             get_configuration,
             set_theme

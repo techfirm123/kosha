@@ -1,8 +1,8 @@
-
 import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AiRuntimePanel } from "./AiRuntimePanel";
 import { ConversationWorkspace } from "./ConversationWorkspace";
+import { DocumentImportPanel } from "./DocumentImportPanel";
 import "./App.css";
 
 type ThemePreference = "system" | "dark" | "light";
@@ -291,6 +291,7 @@ function App() {
     activeId === "desk" || activeId === "conversations";
 
   const isSettingsPage = activeId === "settings";
+  const isKnowledgePage = activeId === "knowledge";
 
   useEffect(() => {
     let active = true;
@@ -578,7 +579,11 @@ function App() {
             />
           </div>
 
-          {isSettingsPage ? (
+          {isKnowledgePage ? (
+            <DocumentImportPanel
+              coreReady={coreStatus.state === "ready"}
+            />
+          ) : isSettingsPage ? (
             <section className="settings-page">
               <div className="settings-heading">
                 <div className="eyebrow">
