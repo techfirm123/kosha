@@ -26,6 +26,7 @@ from kosha_core.documents.docx_extraction import DocxTextExtractionService
 from kosha_core.documents.extraction_service import DocumentExtractionCoordinator
 from kosha_core.documents.import_service import DocumentImportService
 from kosha_core.documents.pdf_extraction import PdfTextExtractionService
+from kosha_core.documents.search_index import DocumentSearchIndexService
 from kosha_core.documents.storage import (
     DEFAULT_MAX_DOCUMENT_SIZE_BYTES,
     DocumentStorage,
@@ -40,6 +41,7 @@ from kosha_core.persistence.repositories import (
     AppMetadataRepository,
     DocumentExtractionRepository,
     DocumentRepository,
+    DocumentSearchIndexRepository,
 )
 
 logger = logging.getLogger("kosha_core")
@@ -66,6 +68,8 @@ def create_app(config: Settings | None = None) -> FastAPI:
         application.state.document_text_storage = None
         application.state.document_repository = None
         application.state.document_extraction_repository = None
+        application.state.document_search_index_repository = None
+        application.state.document_search_index_service = None
         application.state.document_text_extraction_service = None
         application.state.document_pdf_extraction_service = None
         application.state.document_docx_extraction_service = None
@@ -82,6 +86,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
                 logger.info(
                     "No database path configured; running without persistent database storage."
                 )
+
             else:
                 database = Database(current_settings.database_path)
 
@@ -112,7 +117,10 @@ def create_app(config: Settings | None = None) -> FastAPI:
                 )
 
                 document_repository = DocumentRepository(database)
+
                 document_extraction_repository = DocumentExtractionRepository(database)
+
+                document_search_index_repository = DocumentSearchIndexRepository(database)
 
                 document_text_extraction_service = DocumentTextExtractionService(
                     documents=document_repository,
@@ -135,10 +143,18 @@ def create_app(config: Settings | None = None) -> FastAPI:
                     text_storage=document_text_storage,
                 )
 
+                document_search_index_service = DocumentSearchIndexService(
+                    documents=document_repository,
+                    extractions=document_extraction_repository,
+                    text_reader=document_text_extraction_service,
+                    search_index=document_search_index_repository,
+                )
+
                 document_extraction_service = DocumentExtractionCoordinator(
                     text_extractor=document_text_extraction_service,
                     pdf_extractor=document_pdf_extraction_service,
                     docx_extractor=document_docx_extraction_service,
+                    search_indexer=document_search_index_service,
                 )
 
                 document_import_service = DocumentImportService(
@@ -152,6 +168,10 @@ def create_app(config: Settings | None = None) -> FastAPI:
                 application.state.document_text_storage = document_text_storage
                 application.state.document_repository = document_repository
                 application.state.document_extraction_repository = document_extraction_repository
+                application.state.document_search_index_repository = (
+                    document_search_index_repository
+                )
+                application.state.document_search_index_service = document_search_index_service
                 application.state.document_text_extraction_service = (
                     document_text_extraction_service
                 )
@@ -189,6 +209,28 @@ def create_app(config: Settings | None = None) -> FastAPI:
                     # Document processing failures must not prevent Core startup.
                     logger.exception("Could not complete pending document extraction.")
 
+                # Reconcile documents extracted by earlier Kosha versions
+                # and retry any indexing operations that previously failed.
+                try:
+                    reconciliation = await asyncio.to_thread(
+                        document_search_index_service.reconcile,
+                    )
+
+                    logger.info(
+                        (
+                            "Document search index reconciliation completed: "
+                            "%s scanned, %s indexed, %s unchanged, %s failed."
+                        ),
+                        reconciliation.documents_scanned,
+                        reconciliation.indexed_documents,
+                        reconciliation.unchanged_documents,
+                        reconciliation.failed_documents,
+                    )
+
+                except Exception:
+                    # Search indexing recovery must not prevent Core startup.
+                    logger.exception("Could not complete document search index reconciliation.")
+
             yield
 
         finally:
@@ -197,12 +239,15 @@ def create_app(config: Settings | None = None) -> FastAPI:
             application.state.document_text_storage = None
             application.state.document_repository = None
             application.state.document_extraction_repository = None
+            application.state.document_search_index_repository = None
+            application.state.document_search_index_service = None
             application.state.document_text_extraction_service = None
             application.state.document_pdf_extraction_service = None
             application.state.document_docx_extraction_service = None
             application.state.document_extraction_service = None
             application.state.document_import_service = None
             application.state.ai_provider = None
+
             await provider.aclose()
 
     application = FastAPI(
@@ -245,7 +290,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
                 status_code=401,
                 content={
                     "error": "unauthorized",
-                    "message": "A valid Kosha desktop session is required.",
+                    "message": ("A valid Kosha desktop session is required."),
                 },
             )
 
